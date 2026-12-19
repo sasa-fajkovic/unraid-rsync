@@ -504,6 +504,13 @@ function ur_migrate_credentials(string $from, string $to, ?callable $commit = nu
             'warning' => 'Secrets directory not changed: ' . $why . ' Credentials stay where they are.',
         ];
 
+        try {
+            Credentials::assertStorageAvailable($srcDir);
+            Credentials::assertMounted($dstDir);
+        } catch (CredentialStorageUnavailable $e) {
+            return $refuse($e->getMessage());
+        }
+
         // Nothing stored yet: no file to move. The pointer can change freely; the
         // load path returns an empty keychain at the new location.
         if (!is_file($srcFile)) {
@@ -538,6 +545,11 @@ function ur_migrate_credentials(string $from, string $to, ?callable $commit = nu
         }
         if ($there || $back) {
             $commit();
+            try {
+                Credentials::rememberLocation($dstDir);
+            } catch (RuntimeException $e) {
+                return ['ok' => true, 'warning' => 'Secrets directory changed, but credentials.location could not be saved. Check the flash drive.'];
+            }
             return ['ok' => true, 'warning' => ''];
         }
 
@@ -572,6 +584,9 @@ function ur_migrate_credentials(string $from, string $to, ?callable $commit = nu
 
         try {
             Credentials::recordMove($srcDir, $dstDir, $hash);
+            Credentials::assertMounted($srcDir, $dstDir);
+        } catch (CredentialStorageUnavailable $e) {
+            return $refuse($e->getMessage());
         } catch (RuntimeException $e) {
             if ($copied) {
                 @unlink($dstFile);
@@ -609,10 +624,15 @@ function ur_save_config_moving_secrets(array $config, ?array $secretsMove, array
     }
     [$from, $to] = $secretsMove;
     $revision    = 0;
-    $mig = ur_migrate_credentials($from, $to, static function () use ($config, $to, &$revision): void {
-        $config['global']['secretsDir'] = $to;
-        $revision = Config::save($config);
-    });
+    try {
+        $mig = ur_migrate_credentials($from, $to, static function () use ($config, $to, &$revision): void {
+            $config['global']['secretsDir'] = $to;
+            $revision = Config::save($config);
+        });
+    } catch (CredentialStorageUnavailable $e) {
+        $warnings[] = 'Secrets directory not changed: ' . $e->getMessage();
+        return Config::save($config);
+    }
     if ($mig['ok']) {
         // Any later credential read in THIS request uses the new path.
         Credentials::$secretsDirOverride = ($to !== '') ? $to : null;
@@ -1040,10 +1060,14 @@ function ur_save_config_locked(): void
  */
 function ur_with_credentials_lock(callable $action): void
 {
-    Credentials::withLock(static function () use ($action): void {
-        Credentials::refreshSecretsDir();
-        $action();
-    });
+    try {
+        Credentials::withLock(static function () use ($action): void {
+            Credentials::refreshSecretsDir();
+            $action();
+        });
+    } catch (CredentialStorageUnavailable $e) {
+        sendError($e->getMessage(), 409);
+    }
 }
 
 /**

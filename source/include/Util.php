@@ -77,8 +77,11 @@ final class Util
             $st = @stat($p);
             return $st === false ? false : (int) $st['dev'];
         };
-        $ram = array_filter([$dev('/'), $dev('/mnt')], static fn($d) => $d !== false);
-        $p   = '/' . trim($path, '/');
+        $p = '/' . trim($path, '/');
+        $ram = [$dev('/'), $dev('/mnt')];
+        if (preg_match('~^/mnt/+(?:\./+)*(disks|remotes|addons|rootshare)(?:/|$)~D', $p, $match)) {
+            $ram[] = $dev('/mnt/' . $match[1]);
+        }
         while (($d = $dev($p)) === false && $p !== '/') {
             $p = dirname($p);
         }

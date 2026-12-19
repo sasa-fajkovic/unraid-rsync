@@ -264,6 +264,55 @@ final class JobTest extends TestCase
         }
     }
 
+    public function testLocalPairsCannotCopyOntoThemselvesEvenWithoutDelete(): void
+    {
+        foreach ([
+            ['/mnt/user/photos/', '/mnt//user/./photos'],
+            ['/mnt/disk1/photos', '/mnt/disk1/photos/copy'],
+            ['/mnt/user/photos/copy', '/mnt/user/photos'],
+            ['/mnt/user/photos/', '/mnt/disk2/photos/'],
+            ['/mnt/fastpool/photos', '/mnt/user/photos/copy'],
+            ['/mnt/user0/photos/copy', '/mnt/disk1/photos'],
+            ['/mnt/user/photos', '/mnt/user0/photos'],
+        ] as [$source, $destination]) {
+            $job = $this->validLocalJob(['pairs' => [['local' => $source, 'remote' => $destination]]]);
+            $res = Job::validate($job);
+            $this->assertFalse($res['valid'], "$source to $destination");
+            $this->assertStringContainsString('Pair #1: the local source and destination must not overlap', $res['errors'][0]);
+        }
+    }
+
+    public function testLocalPairsAllowDisjointDirectoriesAndSeparateMounts(): void
+    {
+        foreach ([
+            ['/mnt/user/photos/a', '/mnt/disk1/photos/ab'],
+            ['/mnt/disk1/photos', '/mnt/disk2/photos'],
+            ['/mnt/cache/photos', '/mnt/disk1/photos'],
+            ['/mnt/user0/photos', '/mnt/cache/photos'],
+            ['/mnt/user/photos', '/mnt/disks/photos'],
+            ['/mnt/remotes/photos', '/mnt/user/photos'],
+            ['/mnt/user/photos', '/mnt/addons/photos'],
+            ['/mnt/rootshare/photos', '/mnt/user/photos'],
+        ] as [$source, $destination]) {
+            $job = $this->validLocalJob(['pairs' => [['local' => $source, 'remote' => $destination]]]);
+            $this->assertTrue(Job::validate($job)['valid'], "$source to $destination");
+        }
+        $this->assertTrue(Job::validate($this->sshDeleteJob('/mnt/disk1/appdata'))['valid']);
+    }
+
+    public function testDeleteChecksCompareLocalShareAndDiskDestinations(): void
+    {
+        $pairs = [
+            ['local' => '/mnt/user/a', 'remote' => '/mnt/user/backup'],
+            ['local' => '/mnt/user/b', 'remote' => '/mnt/disk1/backup/photos'],
+        ];
+        $job = $this->validLocalJob(['pairs' => $pairs, 'rsyncOptions' => ['delete' => true]]);
+        $this->assertCount(1, Job::pairOverlapErrors($job, $job['rsyncOptions']));
+        $other = $this->validLocalJob(['id' => 'j-other', 'pairs' => [array_pop($job['pairs'])]]);
+        $protected = Job::protectedTargets([$other], $job['id']);
+        $this->assertCount(1, Job::ancestryErrors($job, $job['rsyncOptions'], $protected));
+    }
+
     public function testDeleteWithoutSpecificDestRejected(): void
     {
         // SSH transport, --delete on, destination is the filesystem root -> reject.
@@ -2186,6 +2235,9 @@ final class JobTest extends TestCase
             'nested, after'  => ['/srv/backup/a/photos', '/srv/backup/a', false],
             'disjoint'       => ['/srv/backup/a', '/srv/backup/b', true],
             'prefix only'    => ['/srv/backup/a', '/srv/backup/ab', true],
+            'share alias'    => ['/mnt/user/backup', '/mnt/disk1/backup/photos', false],
+            'separate disks' => ['/mnt/disk2/backup', '/mnt/disk1/backup/photos', true],
+            'rootshare'      => ['/mnt/rootshare/backup', '/mnt/user/backup/photos', true],
         ];
     }
 
@@ -2242,6 +2294,32 @@ final class JobTest extends TestCase
         $creds['connections'][] = ['id' => 'd-1', 'name' => 'mod', 'transport' => 'DAEMON', 'host' => 'nas.lan', 'username' => 'u1'];
         $creds['connections'][] = ['id' => 'd-2', 'name' => 'mod2', 'transport' => 'DAEMON', 'host' => 'nas.lan', 'username' => 'u2'];
         return $creds;
+    }
+
+    public function testSshDeleteChecksShareAliasesOnTheSameEndpointOnly(): void
+    {
+        $creds = $this->endpointCreds();
+        $inner = $this->sshDeleteJob('/mnt/disk1/backup/photos', ['id' => 'j-photos', 'rsyncOptions' => []]);
+        $snap = $this->snapJob(['targetMarker' => '/mnt/cache/backup/.unraid-rsync-target'], [
+            'root' => '/mnt/cache/backup/snapshots/a',
+        ]);
+        $protected = Job::protectedTargets([$inner, $snap], 'j-mirror', $creds);
+        $sameHost = $this->sshDeleteJob('/mnt/user/backup', ['connectionId' => 'c-2']);
+        $otherHost = $this->sshDeleteJob('/mnt/user/backup', ['connectionId' => 'c-3']);
+        $local = $this->validLocalJob(['pairs' => [['local' => '/mnt/user/a', 'remote' => '/mnt/user/backup']]]);
+        $options = $sameHost['rsyncOptions'];
+        $this->assertCount(2, Job::ancestryErrors($sameHost, $options, $protected, $creds));
+        $this->assertSame([], Job::ancestryErrors($otherHost, $options, $protected, $creds));
+        $this->assertSame([], Job::ancestryErrors($local, $options, $protected, $creds));
+    }
+
+    public function testDaemonModulePathsAreNotUnraidMounts(): void
+    {
+        $job = $this->sshDeleteJob('', ['transport' => 'DAEMON', 'connectionId' => 'd-1', 'pairs' => [
+            ['local' => '/mnt/user/a', 'remote' => 'mnt/user/backup'],
+            ['local' => '/mnt/user/b', 'remote' => 'mnt/disk1/backup/photos'],
+        ]]);
+        $this->assertTrue(Job::validate($job)['valid']);
     }
 
     public function testAncestryComparesTheResolvedEndpointNotTheConnectionId(): void
