@@ -86,7 +86,7 @@ final class HandlerCronTest extends TestCase
             'jobs'       => [
                 0 => ['name' => 'music', 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
                       'enabled' => '1',
-                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']]],
+                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']]],
             ],
         ];
 
@@ -117,7 +117,7 @@ final class HandlerCronTest extends TestCase
             'jobs'       => [
                 0 => ['name' => 'off', 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
                       'enabled' => '0',
-                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']]],
+                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']]],
             ],
         ];
 
@@ -141,7 +141,7 @@ final class HandlerCronTest extends TestCase
             'jobs'       => [
                 0 => ['name' => 'music', 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
                       'enabled' => '1',
-                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']]],
+                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']]],
             ],
         ];
 

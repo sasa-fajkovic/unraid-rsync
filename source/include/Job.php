@@ -854,6 +854,12 @@ class Job
             }
         }
 
+        if (!$snapshotOn && $errors === [] && !in_array($transport, ['SSH', 'DAEMON'], true)
+            && self::pathsOverlap($local, $remote, true)) {
+            $errors[] = ($atSave ? "Pair #$saveN: " : '') . 'the local source and destination must not overlap. '
+                . 'Unraid user shares and disk or pool paths can refer to the same files.';
+        }
+
         // With a delete option on, the DESTINATION must be a specific sub-dir.
         if (!empty($opts['delete']) || !empty($opts['deleteExcluded'])) {
             $destIsRemote = $sides['dst'] === 'remote';
@@ -937,13 +943,11 @@ class Job
             || Config::normalizeSnapshot($job['snapshot'] ?? null) !== null) {
             return [];
         }
-        $paths  = self::destinations($job)['paths'];
+        $d = self::destinations($job);
         $errors = [];
-        foreach ($paths as $i => $a) {
-            foreach ($paths as $j => $b) {
-                $na = self::normalizePath($a);
-                $nb = self::normalizePath($b);
-                if ($j > $i && ($na === $nb || self::pathContains($na, $nb) || self::pathContains($nb, $na))) {
+        foreach ($d['paths'] as $i => $a) {
+            foreach ($d['paths'] as $j => $b) {
+                if ($j > $i && self::pathsOverlap($a, $b, $d['scope'] === 'local')) {
                     $errors[] = 'Pair #' . ($i + 1) . ' and pair #' . ($j + 1) . ': a delete option is enabled, so their '
                         . "destinations must not be the same directory or lie inside one another ('$a', '$b').";
                 }
@@ -1071,13 +1075,8 @@ class Job
         $errors = [];
         $d = self::destinations($job, $creds);
         foreach ($d['paths'] as $i => $path) {
-            $mine = self::normalizePath($path);
             foreach ($protected as $t) {
-                $theirs = self::normalizePath($t['path']);
-                if ($t['scope'] !== $d['scope'] || $mine === '' || $theirs === '') {
-                    continue;
-                }
-                if ($mine === $theirs || self::pathContains($mine, $theirs) || self::pathContains($theirs, $mine)) {
+                if ($t['scope'] === $d['scope'] && self::pathsOverlap($path, $t['path'], $d['scope'] === 'local')) {
                     // A snapshot root's label already names what it is.
                     $what = str_starts_with($t['label'], 'the ') ? $t['label'] : "the destination of {$t['label']}";
                     $errors[] = 'Pair #' . ($i + 1) . ': a delete option is enabled, so the destination must not be, '
@@ -1086,6 +1085,31 @@ class Job
             }
         }
         return $errors;
+    }
+
+    private static function pathsOverlap(string $a, string $b, bool $local): bool
+    {
+        $a = self::normalizePath($a);
+        $b = self::normalizePath($b);
+        if ($a === '' || $b === '') {
+            return false;
+        }
+        $mountPath = '~^/mnt/([^/]+)(/.+)$~sD';
+        if ($local && preg_match($mountPath, $a, $left) && preg_match($mountPath, $b, $right)
+            && (self::userShareIncludes($left[1], $right[1]) || self::userShareIncludes($right[1], $left[1]))) {
+            $a = $left[2];
+            $b = $right[2];
+        }
+        return self::atOrInside($a, $b) || self::pathContains($a, $b);
+    }
+
+    private static function userShareIncludes(string $view, string $mount): bool
+    {
+        return match ($view) {
+            'user'  => !in_array($mount, ['disks', 'remotes', 'addons'], true),
+            'user0' => preg_match('/^disk[0-9]+$/D', $mount) === 1,
+            default => false,
+        };
     }
 
     /** True when normalised $inner lies strictly inside normalised $outer. */

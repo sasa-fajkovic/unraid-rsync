@@ -96,7 +96,7 @@ final class FormRoundTripTest extends TestCase
     {
         return [
             'id' => 'j-local', 'name' => 'Local', 'transport' => 'LOCAL', 'manualOnly' => true,
-            'pairs' => [['local' => '/mnt/user/photos/', 'remote' => '/mnt/disk2/photos/']],
+            'pairs' => [['local' => '/mnt/user/photos/', 'remote' => '/mnt/disk2/backup/photos/']],
         ];
     }
 
@@ -232,7 +232,7 @@ final class FormRoundTripTest extends TestCase
                 'connectionId' => $transport === 'DAEMON' ? 'c-d' : 'c-1',
                 'pairs' => [['local' => '/mnt/user/Backup/Share Name/', 'remote' => match ($transport) {
                     'DAEMON' => 'backup/data/',
-                    'LOCAL' => '/mnt/disk2/Backup/Share Name/',
+                    'LOCAL' => '/mnt/disk2/Archive/Share Name/',
                     default => '/volume1/Share Name/',
                 }]],
             ];

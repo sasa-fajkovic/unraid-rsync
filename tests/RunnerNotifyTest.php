@@ -278,8 +278,8 @@ final class RunnerNotifyTest extends TestCase
             return 0;
         };
         Runner::run($this->saveJob('always', ['pairs' => [
-            ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/'],
-            ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/'],
+            ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/'],
+            ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/'],
         ]]), false);
         $this->assertCount(1, $this->captured);
         $this->assertStringNotContainsString('syntax or usage error', $this->captured[0]);

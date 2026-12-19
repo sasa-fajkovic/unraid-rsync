@@ -245,6 +245,14 @@ re-applied automatically:
 
 ### Delete safety
 
+For a **local copy**, keep the source and destination in separate directory
+trees, even with deletion disabled. The plugin checks this when you save and
+before a run. For example, `/mnt/user/photos` and `/mnt/disk1/photos` can
+[refer to the same files](https://docs.unraid.net/go/user-shares/). The same
+check applies when comparing local delete destinations across pairs and jobs.
+It compares path names, so custom symlinks and bind mounts can still hide an
+overlap.
+
 A mirror with `--delete` makes the destination match the source, so an empty or
 wrong path on either side can wipe a backup. The plugin refuses those runs:
 

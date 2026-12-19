@@ -277,9 +277,9 @@ final class RunnerTest extends TestCase
         };
         $id = $this->saveLocalJob('j-multi', [
             'pairs' => [
-                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/'],
-                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/'],
-                ['local' => '/mnt/user/c/', 'remote' => '/mnt/disk1/c/'],
+                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/'],
+                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/'],
+                ['local' => '/mnt/user/c/', 'remote' => '/mnt/disk1/backup/c/'],
             ],
         ]);
         $res = Runner::run($id, false);
@@ -516,8 +516,8 @@ final class RunnerTest extends TestCase
         $id = $this->saveLocalJob('j-multi', [
             'postHook' => 'POST',
             'pairs'    => [
-                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/'],
-                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/'],
+                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/'],
+                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/'],
             ],
         ]);
         $rsyncCalls = 0;
@@ -548,7 +548,7 @@ final class RunnerTest extends TestCase
         // SIGTERM, leave the previous run's stale state).
         $id = $this->saveLocalJob('j-single', [
             'postHook' => 'POST',
-            'pairs'    => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']],
+            'pairs'    => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']],
         ]);
         $rsyncCalls = 0;
         Rsync::$runner = function (array $argv, $onOutput) use (&$rsyncCalls, $id): int {
@@ -767,9 +767,9 @@ final class RunnerTest extends TestCase
         };
         $id = $this->saveLocalJob('j-multi', [
             'pairs' => [
-                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/'],
-                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/'],
-                ['local' => '/mnt/user/c/', 'remote' => '/mnt/disk1/c/'],
+                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/'],
+                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/'],
+                ['local' => '/mnt/user/c/', 'remote' => '/mnt/disk1/backup/c/'],
             ],
         ]);
         $res = Runner::run($id, false);
@@ -2318,14 +2318,28 @@ final class RunnerTest extends TestCase
         $this->assertSame($probe[array_search('-e', $probe, true) + 1], $this->argvs[2][array_search('-e', $this->argvs[2], true) + 1]);
     }
 
+    public function testAStoredLocalPairCannotWriteBackInsideItsOwnShare(): void
+    {
+        $this->fakeRsync();
+        $id = $this->saveLocalJob('j-guard', [
+            'preHook' => 'PRE',
+            'pairs' => [['local' => '/mnt/user/media/', 'remote' => '/mnt/cache/media/backup/']],
+        ]);
+        $res = Runner::run($id, false);
+
+        $this->assertSame('guardrail', $res['reason'] ?? '');
+        $this->assertSame([], $this->trace);
+        $this->assertStringContainsString('source and destination must not overlap', (string) file_get_contents($res['runLog']));
+    }
+
     public function testAGuardrailOnALaterPairFailsBeforeThePreHookAndAnyCopy(): void
     {
         $this->fakeRsync();
         $id = $this->saveLocalJob('j-guard', [
             'preHook' => 'PRE', 'postHook' => 'POST',
             'pairs'   => [
-                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/'],
-                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/'],
+                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/'],
+                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/'],
                 ['local' => '/mnt/user/c/', 'remote' => '/boot/c'],
             ],
         ]);
@@ -3214,9 +3228,9 @@ final class RunnerTest extends TestCase
         };
         try {
             $id  = $this->saveLocalJob('j-cap', ['pairs' => [
-                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/'],
-                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/'],
-                ['local' => '/mnt/user/c/', 'remote' => '/mnt/disk1/c/'],
+                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/'],
+                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/'],
+                ['local' => '/mnt/user/c/', 'remote' => '/mnt/disk1/backup/c/'],
             ]]);
             $res = Runner::run($id, false);
         } finally {
@@ -3296,8 +3310,8 @@ final class RunnerTest extends TestCase
         $before = is_file($plugin) ? (int) filesize($plugin) : 0;
         try {
             $id  = $this->saveLocalJob('j-ceiling', ['pairs' => [
-                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/'],
-                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/'],
+                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/'],
+                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/'],
             ]]);
             $res = Runner::run($id, false);
         } finally {

@@ -519,9 +519,9 @@ final class HandlerTest extends TestCase
             'csrf_token' => 'test-token',
             'jobs' => [
                 0 => ['name' => 'dup', 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
-                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']]],
+                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']]],
                 1 => ['name' => 'dup', 'schedule' => '0 4 * * *', 'transport' => 'LOCAL',
-                      'pairs' => [['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/']]],
+                      'pairs' => [['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/']]],
             ],
         ];
 
@@ -556,7 +556,7 @@ final class HandlerTest extends TestCase
         };
 
         $job = ['name' => 'again', 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
-                'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']]];
+                'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']]];
         $save = function (array $jobs): array {
             $_POST = ['action' => 'saveConfig', 'csrf_token' => 'test-token', 'jobs' => $jobs];
             [$body, $code] = $this->runCapture(function () {
@@ -612,7 +612,7 @@ final class HandlerTest extends TestCase
         Logger::$logsDirOverride = null;   // dispatch-time logs dir: tmpfs, no leftovers there
         try {
             $job = ['name' => 'fresh', 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
-                    'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']]];
+                    'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']]];
             $_POST = ['action' => 'saveConfig', 'csrf_token' => 'test-token',
                       'global' => ['logDir' => $logDir], 'jobs' => [0 => $job]];
             [$body, $code] = $this->runCapture(function () {
@@ -641,7 +641,7 @@ final class HandlerTest extends TestCase
         $seed = Config::defaults();
         $seed['jobs'][] = Job::normalize([
             'name' => 'keep', 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
-            'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']],
+            'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']],
         ]);
         Config::save($seed);
 
@@ -679,7 +679,7 @@ final class HandlerTest extends TestCase
             'csrf_token' => 'test-token',
             'jobs'       => [
                 0 => ['name' => 'j', 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
-                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']]],
+                      'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']]],
             ],
         ];
 
@@ -728,7 +728,7 @@ final class HandlerTest extends TestCase
             'action'     => 'saveConfig',
             'csrf_token' => 'test-token',
             'jobs'       => [0 => ['name' => $name, 'schedule' => '0 3 * * *', 'transport' => 'LOCAL',
-                'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/a/']]]],
+                'pairs' => [['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/']]]],
         ];
     }
 
@@ -981,7 +981,7 @@ final class HandlerTest extends TestCase
                 'csrf_token' => 'test-token',
                 'jobs'       => [
                     0 => ['name' => 'replacement', 'schedule' => '0 4 * * *', 'transport' => 'LOCAL',
-                          'pairs' => [['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/b/']]],
+                          'pairs' => [['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/']]],
                 ],
             ];
             [$body, $code] = $this->runCapture(fn() => ur_action_save_config());
