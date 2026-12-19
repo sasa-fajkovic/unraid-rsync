@@ -504,6 +504,12 @@ function ur_migrate_credentials(string $from, string $to, ?callable $commit = nu
             'warning' => 'Secrets directory not changed: ' . $why . ' Credentials stay where they are.',
         ];
 
+        try {
+            Credentials::assertMounted($srcDir, $dstDir);
+        } catch (CredentialStorageUnavailable $e) {
+            return $refuse($e->getMessage());
+        }
+
         // Nothing stored yet: no file to move. The pointer can change freely; the
         // load path returns an empty keychain at the new location.
         if (!is_file($srcFile)) {
@@ -572,6 +578,9 @@ function ur_migrate_credentials(string $from, string $to, ?callable $commit = nu
 
         try {
             Credentials::recordMove($srcDir, $dstDir, $hash);
+            Credentials::assertMounted($srcDir, $dstDir);
+        } catch (CredentialStorageUnavailable $e) {
+            return $refuse($e->getMessage());
         } catch (RuntimeException $e) {
             if ($copied) {
                 @unlink($dstFile);
@@ -1040,10 +1049,14 @@ function ur_save_config_locked(): void
  */
 function ur_with_credentials_lock(callable $action): void
 {
-    Credentials::withLock(static function () use ($action): void {
-        Credentials::refreshSecretsDir();
-        $action();
-    });
+    try {
+        Credentials::withLock(static function () use ($action): void {
+            Credentials::refreshSecretsDir();
+            $action();
+        });
+    } catch (CredentialStorageUnavailable $e) {
+        sendError($e->getMessage(), 409);
+    }
 }
 
 /**

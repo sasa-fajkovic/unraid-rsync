@@ -368,6 +368,11 @@ move cut short is completed or undone the next time credentials are written. A p
 inside it), or an existing directory another user owns or others can write is
 refused.
 
+Mount the drive before moving or editing credentials. If either path falls
+back to Unraid's RAM filesystem, the plugin refuses the move. Recovery of an
+interrupted move waits for both locations to be mounted. If `config.json` is
+unreadable, restore it before editing credentials.
+
 This does **not** remove the run-time copy-to-`tmpfs` step — `ssh -i` still needs
 a discrete key file extracted from the JSON at mode `600`, and the materialised
 copy isolates concurrent runs and is path-redacted from logs. It changes the

@@ -61,6 +61,10 @@ declare(strict_types=1);
 require_once __DIR__ . '/Config.php';
 require_once __DIR__ . '/Logger.php';
 
+final class CredentialStorageUnavailable extends RuntimeException
+{
+}
+
 class Credentials
 {
     /** Current schema version this code writes. */
@@ -134,6 +138,16 @@ class Credentials
             ? self::$secretsDirOverride
             : UR_CONFIG_BASE;
         return rtrim($base, '/') . '/credentials.json';
+    }
+
+    public static function assertMounted(string ...$dirs): void
+    {
+        clearstatcache(true);
+        foreach ($dirs as $dir) {
+            if ($dir !== rtrim(UR_CONFIG_BASE, '/') && Util::isOnRootFs($dir)) {
+                throw new CredentialStorageUnavailable("Credential storage at $dir is not mounted. Mount the drive and retry.");
+            }
+        }
     }
 
     /**
@@ -212,6 +226,7 @@ class Credentials
         if ($rec === null) {
             return '';
         }
+        self::assertMounted($rec['source'], $rec['destination']);
         try {
             $dir = Config::sanitizeSecretsDir(Config::load()['global']['secretsDir'] ?? '');
         } catch (Throwable $e) {
@@ -249,6 +264,11 @@ class Credentials
         $rec = self::readMove();
         if ($rec === null) {
             return '';
+        }
+        try {
+            self::assertMounted($rec['source'], $rec['destination']);
+        } catch (CredentialStorageUnavailable $e) {
+            return $e->getMessage() . ' Cleanup of the old credentials is pending.';
         }
         $src = $rec['source'] . '/credentials.json';
         if (@hash_file('sha256', $rec['destination'] . '/credentials.json') !== $rec['sha256']) {
@@ -312,15 +332,14 @@ class Credentials
      * holding withLock() whose pointer was resolved earlier (a request's
      * dispatcher, a run's start): a relocation may have moved the file since,
      * and a write to the old path would start a second file. Reads config
-     * WITHOUT its lock - the lock order is config, then credentials. An
-     * unreadable config keeps the current value.
+     * WITHOUT its lock - the lock order is config, then credentials.
      */
     public static function refreshSecretsDir(): void
     {
         try {
             $dir = Config::sanitizeSecretsDir(Config::load()['global']['secretsDir'] ?? '');
         } catch (Throwable $e) {
-            return;
+            throw new CredentialStorageUnavailable('Cannot read the credentials location from config.json. Check the configuration and retry.', 0, $e);
         }
         self::$secretsDirOverride = ($dir !== '') ? $dir : null;
     }
@@ -406,6 +425,7 @@ class Credentials
     public static function load(): array
     {
         $path = self::path();
+        self::assertMounted(dirname($path));
         if (!is_file($path)) {
             return self::defaults();
         }
@@ -444,6 +464,7 @@ class Credentials
         $creds = self::mergeDefaults($creds);
 
         $path = self::path();
+        self::assertMounted(dirname($path));
         Util::mkdirs(dirname($path), 0700);
 
         $json = json_encode($creds, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
