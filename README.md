@@ -249,9 +249,10 @@ For a **local copy**, keep the source and destination in separate directory
 trees, even with deletion disabled. The plugin checks this when you save and
 before a run. For example, `/mnt/user/photos` and `/mnt/disk1/photos` can
 [refer to the same files](https://docs.unraid.net/go/user-shares/). The same
-check applies when comparing local delete destinations across pairs and jobs.
-It compares path names, so custom symlinks and bind mounts can still hide an
-overlap.
+check applies to delete destinations across pairs and jobs on this server or
+on the same SSH host and port. It treats matching Unraid paths as potentially
+shared even if a disk is excluded or the SSH server runs a different OS.
+Custom symlinks and bind mounts can still hide an overlap.
 
 A mirror with `--delete` makes the destination match the source, so an empty or
 wrong path on either side can wipe a backup. The plugin refuses those runs:
@@ -380,6 +381,21 @@ Mount the drive before moving or editing credentials. If either path falls
 back to Unraid's RAM filesystem, the plugin refuses the move. Recovery of an
 interrupted move waits for both locations to be mounted. If `config.json` is
 unreadable, restore it before editing credentials.
+
+After saving or moving credentials onto a user share, the plugin remembers
+only the directory path in `credentials.location` beside `config.json` on
+flash. If the share stays online while the drive holding `credentials.json`
+disappears, the plugin refuses to create a replacement. For an existing
+installation this protection starts with the first save or move.
+
+If a drive is permanently lost, pause affected jobs and preserve any surviving
+copies. Check `global.secretsDir` in `config.json` and both paths in
+`credentials.move.json` if present. Restore a verified `credentials.json` on
+private storage at the configured path before resuming jobs. If the old path
+is gone, point `global.secretsDir` to the verified replacement while jobs and
+edits are stopped. Set the directory mode to `0700` and file mode to `0600`.
+Keep a backup of any unresolved move record and move it aside only after
+verifying which copy to keep. Check the SSH host key before reconnecting.
 
 This does **not** remove the run-time copy-to-`tmpfs` step — `ssh -i` still needs
 a discrete key file extracted from the JSON at mode `600`, and the materialised

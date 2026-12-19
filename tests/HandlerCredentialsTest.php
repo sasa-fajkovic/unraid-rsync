@@ -1062,6 +1062,74 @@ final class HandlerCredentialsTest extends TestCase
         Credentials::save($creds);
     }
 
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testMountedUserShareWithMissingKeychainCannotStartOver(bool $moved): void
+    {
+        $share = $this->scratchMntRoot() . '/user/system/keys';
+        $marker = UR_CONFIG_BASE . '/credentials.location';
+        $file = $share . '/credentials.json';
+        try {
+            if ($moved) {
+                $this->seedCreds(Credentials::defaults());
+            }
+            $_POST = ['global' => ['secretsDir' => $share]];
+            [$body, $code] = $this->runCapture(fn() => ur_action_save_config());
+            $this->assertSame(200, $code, json_encode($body));
+            if (!$moved) {
+                $_POST = $this->newConnectionPost();
+                [$body, $code] = $this->runCapture(fn() => ur_action_save_credentials());
+                $this->assertSame(200, $code, json_encode($body));
+            }
+            rename($file, $file . '.offline');
+            $_POST = $this->newConnectionPost();
+            [$body, $code] = $this->runCapture(fn() => ur_action_save_credentials());
+            $this->assertSame(409, $code, json_encode($body));
+            $this->assertFileDoesNotExist($file);
+            $this->assertSame($share, file_get_contents($marker));
+
+            $_POST = ['global' => ['secretsDir' => '']];
+            [$body, $code] = $this->runCapture(fn() => ur_action_save_config());
+            $this->assertSame(200, $code, json_encode($body));
+            $this->assertStringContainsString('credentials.json is missing', $body['warnings'][0] ?? '');
+            $this->assertSame($share, Config::load()['global']['secretsDir']);
+            rename($file . '.offline', $file);
+            [$body, $code] = $this->runCapture(fn() => ur_action_save_config());
+            $this->assertSame(200, $code, json_encode($body));
+            $this->assertSame('', Config::load()['global']['secretsDir']);
+            $this->assertFileExists(UR_CONFIG_BASE . '/credentials.json');
+            $this->assertFileDoesNotExist($marker);
+        } finally {
+            @unlink($marker);
+        }
+    }
+
+    public function testFailedShareLocationWriteKeepsTheOriginalUntilTheNextWriter(): void
+    {
+        $share = $this->scratchMntRoot() . '/user/system/keys';
+        $marker = UR_CONFIG_BASE . '/credentials.location';
+        $original = Credentials::path();
+        $this->seedCreds(Credentials::defaults());
+        mkdir($marker);
+        try {
+            $_POST = ['global' => ['secretsDir' => $share]];
+            [$body, $code] = $this->runCapture(fn() => ur_action_save_config());
+            $this->assertSame(200, $code, json_encode($body));
+            $this->assertStringContainsString('credentials.location', $body['warnings'][0] ?? '');
+            $this->assertSame($share, Config::load()['global']['secretsDir']);
+            $this->assertFileEquals($original, $share . '/credentials.json');
+            $this->assertFileExists(Credentials::movePath());
+            rmdir($marker);
+            Credentials::withLock(static fn() => null);
+            $this->assertSame($share, file_get_contents($marker));
+            $this->assertFileDoesNotExist($original);
+            $this->assertFileDoesNotExist(Credentials::movePath());
+        } finally {
+            is_dir($marker) ? rmdir($marker) : @unlink($marker);
+            @unlink(Credentials::movePath());
+        }
+    }
+
     public function testUnreadableConfigCannotRedirectCredentialWritesToFlash(): void
     {
         file_put_contents(Config::path(), '');
@@ -1539,6 +1607,65 @@ final class HandlerCredentialsTest extends TestCase
         $this->assertFileDoesNotExist($src . '/credentials.json.last-good');
         $this->assertFileDoesNotExist(Credentials::movePath());
         $this->assertCount(2, Credentials::load()['connections'], 'the save landed in ' . $dst);
+    }
+
+    public function testAnInterruptedMoveWithItsLiveFileMissingCannotStartANewKeychain(): void
+    {
+        $root = $this->scratchMntRoot();
+        [$src, $dst] = $this->interruptedMove($root, $root . '/pool/a', true);
+        rename($dst . '/credentials.json', $dst . '/credentials.json.offline');
+        try {
+            $_POST = $this->newConnectionPost();
+            [$body, $code] = $this->runCapture(fn() => ur_action_save_credentials());
+            $this->assertSame(409, $code, json_encode($body));
+            $this->assertFileDoesNotExist($dst . '/credentials.json');
+            $this->assertFileExists(Credentials::movePath());
+            $this->assertFileEquals($src . '/credentials.json', $dst . '/credentials.json.offline');
+        } finally {
+            @unlink(Credentials::movePath());
+        }
+    }
+
+    public function testFirstUseWaitsIfAnInterruptedMoveWouldBlockPinning(): void
+    {
+        $root = $this->scratchMntRoot();
+        [$src, $dst] = $this->interruptedMove($root, $root . '/pool/a', true);
+        Credentials::$secretsDirOverride = $dst;
+        $this->unmount($src);
+        $creds = Credentials::load();
+        $creds['connections'][0]['strictHostKey'] = 'accept-new';
+        $creds['connections'][0]['keyFilePath'] = __FILE__;
+        try {
+            $result = Ssh::materialize($creds, 'c-1');
+            $this->assertFalse($result['ok']);
+            $this->assertStringContainsString('credentials.move.json', $result['error']);
+        } finally {
+            if (isset($result['token'])) {
+                Ssh::cleanupRuntime($result['token']);
+            }
+            @unlink(Credentials::movePath());
+        }
+    }
+
+    public function testPendingMoveWithAnOfflineDriveDoesNotBlockOtherSettings(): void
+    {
+        $root = $this->scratchMntRoot();
+        [$src, $dst] = $this->interruptedMove($root, $root . '/pool/a', true);
+        $record = file_get_contents(Credentials::movePath());
+        Credentials::$secretsDirOverride = $dst;
+        $this->unmount($src);
+        try {
+            $_POST = ['global' => ['secretsDir' => '', 'retention' => '73']];
+            [$body, $code] = $this->runCapture(fn() => ur_action_save_config());
+            $this->assertSame(200, $code, json_encode($body));
+            $this->assertStringContainsString('credentials.move.json', $body['warnings'][0] ?? '');
+            $this->assertSame($dst, Config::load()['global']['secretsDir']);
+            $this->assertSame(73, Config::load()['global']['retention']);
+            $this->assertSame($record, file_get_contents(Credentials::movePath()));
+            $this->assertFileEquals($src . '/credentials.json', $dst . '/credentials.json');
+        } finally {
+            @unlink(Credentials::movePath());
+        }
     }
 
     #[TestWith([true])]

@@ -429,6 +429,13 @@ class Ssh
         if ($conn['username'] !== '' && !Credentials::isSafeSshUser($conn['username'])) {
             return ['ok' => false, 'error' => 'The Connection username is not valid for SSH. ' . Credentials::SSH_USER_RULE];
         }
+        if ($conn['strictHostKey'] === 'accept-new' && trim($conn['remoteHostKey']) === '') {
+            try {
+                Credentials::pendingMoveOnMountedStorage();
+            } catch (CredentialStorageUnavailable $e) {
+                return ['ok' => false, 'error' => 'Cannot pin the SSH host key. ' . $e->getMessage()];
+            }
+        }
 
         self::ensureRuntimeDirs();
 

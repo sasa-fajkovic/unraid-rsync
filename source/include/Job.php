@@ -855,7 +855,7 @@ class Job
         }
 
         if (!$snapshotOn && $errors === [] && !in_array($transport, ['SSH', 'DAEMON'], true)
-            && self::pathsOverlap($local, $remote, true)) {
+            && self::pathsOverlap($local, $remote)) {
             $errors[] = ($atSave ? "Pair #$saveN: " : '') . 'the local source and destination must not overlap. '
                 . 'Unraid user shares and disk or pool paths can refer to the same files.';
         }
@@ -947,7 +947,7 @@ class Job
         $errors = [];
         foreach ($d['paths'] as $i => $a) {
             foreach ($d['paths'] as $j => $b) {
-                if ($j > $i && self::pathsOverlap($a, $b, $d['scope'] === 'local')) {
+                if ($j > $i && self::pathsOverlap($a, $b)) {
                     $errors[] = 'Pair #' . ($i + 1) . ' and pair #' . ($j + 1) . ': a delete option is enabled, so their '
                         . "destinations must not be the same directory or lie inside one another ('$a', '$b').";
                 }
@@ -1076,7 +1076,7 @@ class Job
         $d = self::destinations($job, $creds);
         foreach ($d['paths'] as $i => $path) {
             foreach ($protected as $t) {
-                if ($t['scope'] === $d['scope'] && self::pathsOverlap($path, $t['path'], $d['scope'] === 'local')) {
+                if ($t['scope'] === $d['scope'] && self::pathsOverlap($path, $t['path'])) {
                     // A snapshot root's label already names what it is.
                     $what = str_starts_with($t['label'], 'the ') ? $t['label'] : "the destination of {$t['label']}";
                     $errors[] = 'Pair #' . ($i + 1) . ': a delete option is enabled, so the destination must not be, '
@@ -1087,7 +1087,7 @@ class Job
         return $errors;
     }
 
-    private static function pathsOverlap(string $a, string $b, bool $local): bool
+    private static function pathsOverlap(string $a, string $b): bool
     {
         $a = self::normalizePath($a);
         $b = self::normalizePath($b);
@@ -1095,7 +1095,7 @@ class Job
             return false;
         }
         $mountPath = '~^/mnt/([^/]+)(/.+)$~sD';
-        if ($local && preg_match($mountPath, $a, $left) && preg_match($mountPath, $b, $right)
+        if (preg_match($mountPath, $a, $left) && preg_match($mountPath, $b, $right)
             && (self::userShareIncludes($left[1], $right[1]) || self::userShareIncludes($right[1], $left[1]))) {
             $a = $left[2];
             $b = $right[2];
@@ -1106,7 +1106,7 @@ class Job
     private static function userShareIncludes(string $view, string $mount): bool
     {
         return match ($view) {
-            'user'  => !in_array($mount, ['disks', 'remotes', 'addons'], true),
+            'user'  => !in_array($mount, ['disks', 'remotes', 'addons', 'rootshare'], true),
             'user0' => preg_match('/^disk[0-9]+$/D', $mount) === 1,
             default => false,
         };

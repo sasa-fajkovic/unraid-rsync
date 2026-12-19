@@ -150,6 +150,41 @@ class Credentials
         }
     }
 
+    private static function locationPath(): string
+    {
+        return rtrim(UR_CONFIG_BASE, '/') . '/credentials.location';
+    }
+
+    public static function assertStorageAvailable(string $dir): void
+    {
+        self::assertMounted($dir);
+        if (is_file($dir . '/credentials.json')) {
+            return;
+        }
+        $marker = self::locationPath();
+        $expected = file_exists($marker) ? @file_get_contents($marker) : null;
+        if ($expected === false || $expected === '') {
+            throw new CredentialStorageUnavailable('Cannot read credentials.location. Check the flash drive before editing credentials.');
+        }
+        $move = self::pendingMoveOnMountedStorage();
+        if ($expected === $dir || ($move !== null && ($move['source'] === $dir || $move['destination'] === $dir))) {
+            throw new CredentialStorageUnavailable("credentials.json is missing from $dir. Check the drives backing the share or restore the file.");
+        }
+    }
+
+    public static function rememberLocation(string $dir): void
+    {
+        $marker = self::locationPath();
+        $root = rtrim(Config::$mntRoot, '/');
+        if (str_starts_with($dir, $root . '/user/') || str_starts_with($dir, $root . '/user0/')) {
+            if (@file_get_contents($marker) !== $dir) {
+                Util::writeAtomic($marker, $dir, 0600);
+            }
+        } elseif (is_file($marker)) {
+            @unlink($marker);
+        }
+    }
+
     /**
      * Where credentials.json lives now, for the Global Settings status line:
      * its path, its real mode ('' while it does not exist yet) and whether it
@@ -222,11 +257,10 @@ class Credentials
      */
     public static function reconcilePendingMove(): string
     {
-        $rec = self::readMove();
+        $rec = self::pendingMoveOnMountedStorage();
         if ($rec === null) {
             return '';
         }
-        self::assertMounted($rec['source'], $rec['destination']);
         try {
             $dir = Config::sanitizeSecretsDir(Config::load()['global']['secretsDir'] ?? '');
         } catch (Throwable $e) {
@@ -261,14 +295,13 @@ class Credentials
      */
     public static function completeMove(): string
     {
-        $rec = self::readMove();
-        if ($rec === null) {
-            return '';
-        }
         try {
-            self::assertMounted($rec['source'], $rec['destination']);
+            $rec = self::pendingMoveOnMountedStorage();
         } catch (CredentialStorageUnavailable $e) {
             return $e->getMessage() . ' Cleanup of the old credentials is pending.';
+        }
+        if ($rec === null) {
+            return '';
         }
         $src = $rec['source'] . '/credentials.json';
         if (@hash_file('sha256', $rec['destination'] . '/credentials.json') !== $rec['sha256']) {
@@ -276,6 +309,11 @@ class Credentials
         }
         if (is_file($src) && @hash_file('sha256', $src) !== $rec['sha256']) {
             return self::stuckMove($rec, 'the old credentials.json has changed since');
+        }
+        try {
+            self::rememberLocation($rec['destination']);
+        } catch (RuntimeException $e) {
+            return 'Could not save credentials.location. Check the flash drive. Cleanup of the old credentials is pending.';
         }
         foreach ([$src . '.last-good', $src] as $file) {
             if (is_file($file) && !@unlink($file)) {
@@ -287,13 +325,19 @@ class Credentials
     }
 
     /** @return array{source:string,destination:string,sha256:string,startedAt?:string,logged?:bool}|null */
-    private static function readMove(): ?array
+    public static function pendingMoveOnMountedStorage(): ?array
     {
         $path = self::movePath();
         $rec  = is_file($path) ? json_decode((string) @file_get_contents($path), true) : null;
         if (!is_array($rec) || !is_string($rec['source'] ?? null) || !is_string($rec['destination'] ?? null)
             || !is_string($rec['sha256'] ?? null)) {
             return null;
+        }
+        try {
+            self::assertMounted($rec['source'], $rec['destination']);
+        } catch (CredentialStorageUnavailable $e) {
+            throw new CredentialStorageUnavailable($e->getMessage()
+                . ' Recovery is pending. Check credentials.move.json and the secretsDir setting in config.json.', 0, $e);
         }
         return $rec;
     }
@@ -425,7 +469,7 @@ class Credentials
     public static function load(): array
     {
         $path = self::path();
-        self::assertMounted(dirname($path));
+        self::assertStorageAvailable(dirname($path));
         if (!is_file($path)) {
             return self::defaults();
         }
@@ -464,7 +508,7 @@ class Credentials
         $creds = self::mergeDefaults($creds);
 
         $path = self::path();
-        self::assertMounted(dirname($path));
+        self::assertStorageAvailable(dirname($path));
         Util::mkdirs(dirname($path), 0700);
 
         $json = json_encode($creds, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
@@ -481,7 +525,15 @@ class Credentials
         if (is_string($current) && $current !== $json && is_array(json_decode($current, true))) {
             Util::writeAtomic($path . '.last-good', $current, 0600);
         }
-        Util::writeAtomic($path, $json, 0600);
+        self::rememberLocation(dirname($path));
+        try {
+            Util::writeAtomic($path, $json, 0600);
+        } catch (RuntimeException $e) {
+            if ($current === false && @file_get_contents(self::locationPath()) === dirname($path)) {
+                @unlink(self::locationPath());
+            }
+            throw $e;
+        }
     }
 
     /**

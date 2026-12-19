@@ -3093,6 +3093,8 @@ final class RunnerTest extends TestCase
     {
         $this->fakeRsync();
         $dest = '/mnt/disks/usb/backup';
+        $devices = ['/' => 1, '/mnt' => 1, '/mnt/user' => 2, '/mnt/disks' => 3, '/mnt/disks/usb' => 4];
+        Util::$devIdOf = static fn(string $p): int|false => $devices[$p] ?? false;
         Runner::$localLister = fn(string $p): array|false|null => $p === $dest ? $listing : null;
         $opts = Config::mergeRsyncOptions(['delete' => true, 'maxDelete' => '5']);
         if ($transport === 'LOCAL') {

@@ -50,6 +50,23 @@ final class UtilTest extends TestCase
         $this->assertSame('', Util::firstLine("\n \n"));
     }
 
+    public function testUnassignedDevicesCanMountSeparateRamFilesystems(): void
+    {
+        $prev = Util::$devIdOf;
+        try {
+            foreach (['disks', 'remotes', 'addons', 'rootshare'] as $name) {
+                $base = '/mnt/' . $name;
+                $devs = ['/' => 1, '/mnt' => 2, $base => 3, "$base/offline" => 3, "$base/online" => 4];
+                Util::$devIdOf = static fn(string $p): int|false => $devs[$p] ?? false;
+                $this->assertTrue(Util::isOnRootFs("$base/offline/keys"));
+                $this->assertTrue(Util::isOnRootFs("$base/missing/backup"));
+                $this->assertFalse(Util::isOnRootFs("$base/online/backup"));
+            }
+        } finally {
+            Util::$devIdOf = $prev;
+        }
+    }
+
     public function testIsOnRootFsJudgesThePathByItsFirstExistingAncestor(): void
     {
         // "/" and /mnt are the RAM root (1); /mnt/user is shfs (2), /mnt/disks/usb
