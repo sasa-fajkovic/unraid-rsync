@@ -105,9 +105,10 @@ final class FormRoundTripTest extends TestCase
     {
         $src = (string) file_get_contents(__DIR__ . '/../source/pages/' . $page);
         $src = (string) preg_replace("#^\\s*require_once\\s+'/usr/local/emhttp/plugins/unraid\\.rsync/[^']+';[ \\t]*(?://[^\\n]*)?$#m", '', $src);
-        $tmp = tempnam(sys_get_temp_dir(), 'ur_rt_') . '.php';
-        file_put_contents($tmp, $src);
+        $tmp = tempnam(sys_get_temp_dir(), 'ur_rt_');
+        $this->assertIsString($tmp);
         try {
+            $this->assertSame(strlen($src), file_put_contents($tmp, $src));
             ob_start();
             include $tmp;
             $html = (string) ob_get_clean();
