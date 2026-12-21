@@ -14,16 +14,30 @@ plugins.
 > trust it for unattended backups. That is ordinary rsync hygiene, not a
 > disclaimer of missing features — everything described below ships today.
 
-![Overview showing the last successful backup and next scheduled run for three jobs](docs/screenshots/overview.png)
+![Schedule a daily SSH pull, choose snapshot retention, preview changes with Dry-run and open logs from History](docs/screenshots/walkthrough.gif)
 
 <details>
-<summary>Set up a daily SSH pull from a NAS</summary>
+<summary>View four screenshots</summary>
 
-![Jobs editor with SSH Pull selected and a daily schedule at 02:00](docs/screenshots/jobs.png)
+**Overview** · Check the last result and next run for each job.
+
+![Overview with one job running and three successful backups](docs/screenshots/overview.png)
+
+**Jobs** · Pull photos from a NAS every day at 03:00.
+
+![SSH pull job with a daily schedule and a remote photos folder](docs/screenshots/jobs.png)
+
+**Snapshots** · Keep 7 daily, 4 weekly and 6 monthly copies.
+
+![Snapshot retention settings with pruning in dry-run mode](docs/screenshots/snapshots.png)
+
+**History** · Check exit codes and open individual run logs.
+
+![History showing run status, duration and log controls](docs/screenshots/history.png)
+
+*Job and connection names are examples.*
 
 </details>
-
-*Screenshots use sample jobs and a local dark theme. Styling varies by Unraid theme.*
 
 ## What it does
 
