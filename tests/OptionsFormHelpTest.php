@@ -2329,7 +2329,7 @@ final class OptionsFormHelpTest extends TestCase
         $badge = $head?->querySelector('span.ur-badge.ur-state-badge[data-jobid="j-mirror"]');
         $this->assertSame(ur_state_label('PENDING'), trim((string) $badge?->textContent));
         $this->assertContains(ur_state_badge_class('PENDING'), explode(' ', (string) $badge?->getAttribute('class')));
-        $this->assertSame('Enabled · SSH (rsync over SSH) · 0 3 * * *', $head?->querySelector('.ur-job-sub')?->textContent);
+        $this->assertSame('Enabled · SSH (rsync over SSH) · Daily at 03:00', $head?->querySelector('.ur-job-sub')?->textContent);
         $this->assertSame('Last run', $head?->querySelector('.ur-last-run-cell')?->getAttribute('data-label'));
         $this->assertSame('—', $head?->querySelector('.ur-last-run-cell')?->textContent);
         $this->assertSame('Next run', $head?->querySelector('.ur-next-run-cell')?->getAttribute('data-label'));
@@ -2387,7 +2387,7 @@ final class OptionsFormHelpTest extends TestCase
         $this->assertFalse($card->hasAttribute('data-jobid'));
         $head = $tpl->querySelector('.ur-job-card > .ur-job-row > .ur-job-head');
         $this->assertSame('(unnamed job)', $head?->querySelector('.ur-job-title')?->textContent);
-        $this->assertSame('Enabled · SSH (rsync over SSH) · 0 3 * * *', $head?->querySelector('.ur-job-sub')?->textContent);
+        $this->assertSame('Enabled · SSH (rsync over SSH) · Daily at 03:00', $head?->querySelector('.ur-job-sub')?->textContent);
         foreach (['.ur-state-badge', '.ur-last-run-cell', '.ur-next-run-cell', '.ur-job-row-actions', '.ur-job-viewlog', '.ur-job-run', '.ur-job-dry', '.ur-job-abort', '.ur-dirty-note', '.ur-job-run-result'] as $sel) {
             $this->assertNull($card->querySelector($sel), "a new card has no $sel");
         }
@@ -2522,15 +2522,83 @@ final class OptionsFormHelpTest extends TestCase
     public function testJobCardControlsHaveAccessibleNames(): void
     {
         $card = $this->jobsPage()->getElementById('ur-jobcard-j-mirror');
-        foreach (['ur_job_0_enabled', 'ur_job_0_manual', 'ur_job_0_useglobal', 'ur_job_0_snapon', 'ur_job_0_snapprune'] as $id) {
-            $this->assertSame('checkbox', $card?->querySelector('#' . $id)?->getAttribute('type'), $id);
-            $this->assertNotNull($card?->querySelector('label[for="' . $id . '"]'), "$id has a <label for>");
+        $this->assertNotNull($card);
+        foreach (['ur_job_0_enabled', 'ur_job_0_useglobal', 'ur_job_0_snapon', 'ur_job_0_snapprune'] as $id) {
+            $this->assertSame('checkbox', $card->querySelector('#' . $id)?->getAttribute('type'), $id);
+            $this->assertNotNull($card->querySelector('label[for="' . $id . '"]'), "$id has a <label for>");
         }
-        $this->assertSame('ur_job_0_body', $card?->querySelector('.ur-job-head')?->getAttribute('aria-controls'));
-        $this->assertNotNull($card?->querySelector('#ur_job_0_body.ur-job-body'));
-        $this->assertSame('Remove pair', $card?->querySelector('.ur-pair-del')?->getAttribute('aria-label'));
-        $this->assertSame('Source (this Unraid server)', $card?->querySelector('.ur-pair-local-label')?->textContent);
-        $this->assertSame('Destination (remote host)', $card?->querySelector('.ur-pair-remote-label')?->textContent);
+        $this->assertNotNull($card->querySelector('select#ur_job_0_frequency'));
+        $this->assertSame('Schedule', $card->querySelector('label[for="ur_job_0_frequency"]')?->textContent);
+        foreach (['hour' => 'Hour', 'minute' => 'Minute', 'weekday' => 'Day of week', 'month-day' => 'Day of month'] as $field => $label) {
+            $this->assertSame($label, $card->querySelector('.ur-schedule select.ur-' . $field)?->getAttribute('aria-label'), $field);
+        }
+        $this->assertNotNull($card->querySelector('.ur-schedule label > .ur-cron-input'));
+        $this->assertSame('ur_job_0_body', $card->querySelector('.ur-job-head')?->getAttribute('aria-controls'));
+        $this->assertNotNull($card->querySelector('#ur_job_0_body.ur-job-body'));
+        $this->assertSame('Remove pair', $card->querySelector('.ur-pair-del')?->getAttribute('aria-label'));
+        $this->assertSame('Source (this Unraid server)', $card->querySelector('.ur-pair-local-label')?->textContent);
+        $this->assertSame('Destination (remote host)', $card->querySelector('.ur-pair-remote-label')?->textContent);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testScheduleSelectsOfferTheFullRangesAndOnlyPostTheStoredFields(): void
+    {
+        $box = $this->jobsPage()->querySelector('#ur-jobcard-j-mirror .ur-schedule');
+        $this->assertNotNull($box);
+        $this->assertNull($box->querySelector('input[type="time"], input[type="number"]'));
+        $this->assertEqualsCanonicalizing(['jobs[0][manualOnly]', 'jobs[0][schedule]'], $this->names($box));
+        $choices = static function (string $field) use ($box): array {
+            $options = [];
+            foreach ($box->querySelectorAll("select.ur-$field option") as $option) {
+                $options[] = [$option->getAttribute('value'), trim($option->textContent)];
+            }
+            return $options;
+        };
+        $this->assertSame([
+            ['manual', 'Manual only'], ['hourly', 'Hourly'], ['daily', 'Daily'],
+            ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['custom', 'Custom cron'],
+        ], $choices('frequency'));
+        $this->assertSame(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], array_column($choices('weekday'), 1, 0));
+        $clock = static fn(int $n): array => [(string) $n, sprintf('%02d', $n)];
+        $this->assertSame(array_map($clock, range(0, 23)), $choices('hour'));
+        $this->assertSame(array_map($clock, range(0, 59)), $choices('minute'));
+        $this->assertSame(array_map(static fn(int $n): array => [(string) $n, (string) $n], range(1, 31)), $choices('month-day'));
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testScheduleSelectsShowOnlyTheSavedFrequencyFieldsAndPreselectTheirValues(): void
+    {
+        $this->renderPageBody(__DIR__ . '/../source/pages/jobs.php');
+        $cases = [
+            ['manual', '15 10 * * 2', []],
+            ['hourly', '59 * * * *', ['minute' => '59']],
+            ['daily', '05 00 * * *', ['hour' => '0', 'minute' => '5']],
+            ['weekly', '0 23 * * 0', ['hour' => '23', 'minute' => '0', 'weekday' => '0']],
+            ['monthly', '40 6 31 * *', ['hour' => '6', 'minute' => '40', 'month-day' => '31']],
+            ['custom', '*/10 1-3 * * MON-FRI', []],
+        ];
+        foreach ($cases as [$mode, $schedule, $active]) {
+            $job = ['schedule' => $schedule, 'manualOnly' => $mode === 'manual'] + $this->mirrorJob();
+            $box = $this->card($job, 0)->querySelector('.ur-schedule');
+            $this->assertNotNull($box);
+            $this->assertSame($mode, $box->querySelector('select.ur-frequency option[selected]')?->getAttribute('value'));
+            $this->assertSame(1, $box->querySelectorAll('.ur-schedule-preview')->length, $mode);
+            $this->assertSame('polite', $box->querySelector('.ur-schedule-preview')?->getAttribute('aria-live'), $mode);
+            $this->assertStringNotContainsString('Times are shown in the server timezone', $box->textContent, $mode);
+            $this->assertSame($mode !== 'custom', $box->querySelector('[data-show][hidden] .ur-cron-input') !== null, $mode);
+            foreach (['hour', 'minute', 'weekday', 'month-day'] as $field) {
+                $select = $box->querySelector('select.ur-' . $field);
+                $this->assertNotNull($select, "$mode $field");
+                $hidden = !isset($active[$field]);
+                $this->assertSame($hidden, $select->hasAttribute('disabled'), "$mode $field");
+                $this->assertSame($hidden, $select->closest('[data-show][hidden]') !== null, "$mode $field");
+                if (!$hidden) {
+                    $this->assertSame($active[$field], $select->querySelector('option[selected]')?->getAttribute('value'), "$mode $field");
+                }
+            }
+        }
     }
 
     #[RunInSeparateProcess]

@@ -347,6 +347,33 @@ final class HandlerTest extends TestCase
         );
     }
 
+    public function testPreviewScheduleUsesCronRulesAndWritesNothing(): void
+    {
+        $prevMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+        $cronFile = Cron::cronFilePath();
+        $before = is_file($cronFile) ? file_get_contents($cronFile) : null;
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        try {
+            $_POST = ['action' => 'previewSchedule'];
+            [, $code] = $this->runCapture(fn() => ur_handle_request());
+            $this->assertSame(403, $code);
+
+            $_POST['csrf_token'] = 'test-token';
+            foreach (['0 * * * *', '15 2 * * 6', '0 3 31 * *', '*/10 * * * MON-FRI', '0 3 1 * 1', '99 * * * *', '', []] as $schedule) {
+                $_POST['schedule'] = $schedule;
+                [$body, $code] = $this->runCapture(fn() => ur_handle_request());
+                $this->assertSame(200, $code);
+                $this->assertTrue($body['ok']);
+                $this->assertSame(is_string($schedule) && Job::isValidCron($schedule), $body['valid']);
+                $this->assertSame(is_string($schedule) ? Cron::nextRun($schedule, $body['now']) : null, $body['nextRun']);
+            }
+            $this->assertFileDoesNotExist(Config::path());
+            $this->assertSame($before, is_file($cronFile) ? file_get_contents($cronFile) : null);
+        } finally {
+            $_SERVER['REQUEST_METHOD'] = $prevMethod;
+        }
+    }
+
     /**
      * previewOptions must return the tokens the runner would actually build,
      * in order - that is the whole reason it exists rather than the form

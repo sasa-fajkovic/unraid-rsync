@@ -12,6 +12,12 @@ user-facing highlights.
 ## [Unreleased]
 
 ### Added
+- **SSH Pull snapshots.** Run the job on the backup server with read-only
+  access to the source. It creates hard-linked snapshots and manages retention
+  locally. See [Switching from Push to Pull](docs/snapshot-mode.md#switching-from-push-to-pull).
+- **Schedule presets.** Choose Hourly, Daily, Weekly or Monthly and preview
+  the next run in server time. Custom cron and Manual only preserve existing
+  schedules without a configuration migration.
 - **Notifications for runs that never did their job.** A run that could not
   start (configuration unreadable, job not found, lock or run-state error) sends
   an *alert* `<job>: run did not start`. A scheduled run skipped because the

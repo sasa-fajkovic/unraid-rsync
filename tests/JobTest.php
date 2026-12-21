@@ -2060,22 +2060,72 @@ final class JobTest extends TestCase
         );
     }
 
+    private function pullSnapshot(): array
+    {
+        return $this->snapJob([
+            'direction'    => 'PULL',
+            'targetMarker' => '/mnt/disk1/backup/.unraid-rsync-target',
+            'pairs'        => [['remote' => ' /srv/docs/ ', 'sub' => 'docs', 'seed' => 'on']],
+        ], ['root' => '/mnt/disk1/backup/snapshots/docs']);
+    }
+
+    public function testPullSnapshotKeepsRemoteSourcesAndSeedInSchemaThree(): void
+    {
+        $job = $this->pullSnapshot();
+        $config = Config::mergeDefaults(['jobs' => [$job]]);
+        $this->assertSame(3, $config['schemaVersion']);
+        $saved = $config['jobs'][0];
+        $this->assertSame('PULL', $saved['direction']);
+        $this->assertSame([['local' => '', 'remote' => '/srv/docs/', 'sub' => 'docs', 'seed' => true]], $saved['pairs']);
+        $this->assertSame($job['snapshot'], $saved['snapshot']);
+        $this->assertSame(['valid' => true, 'errors' => [], 'warnings' => []], Job::validate($saved));
+        $this->assertSame([], Runner::guardrailErrors($saved, $saved['pairs'][0], 'SSH', ['delete' => true]));
+    }
+
+    public function testPullSnapshotRequiresRemoteSourceAndEmptyLocalDestination(): void
+    {
+        $job = $this->pullSnapshot();
+        foreach (['', '/', 'module', '/srv/../etc', "/srv/docs\nfile", '/boot//', '/boot/.'] as $bad) {
+            $job['pairs'][0]['remote'] = $bad;
+            $this->assertStringContainsString('source (remote)', implode(' | ', $this->snapErrors($job)), $bad);
+            $this->assertNotEmpty(Runner::guardrailErrors($job, $job['pairs'][0], 'SSH', []), $bad);
+        }
+        $job['pairs'][0] = ['local' => '/mnt/user/dst/', 'remote' => '/srv/src/', 'sub' => 'docs'];
+        $this->assertSame([
+            'Pair #1: in snapshot mode the destination is <root>/<stamp>/<sub>; leave the local path empty.',
+        ], $this->snapErrors($job));
+    }
+
+    public function testPullSnapshotRequiresLocalRootUnderItsLocalMarker(): void
+    {
+        $job = $this->pullSnapshot();
+        foreach (['/mnt/disk1', '/boot/config', '/srv/backup', '/mnt/disk1/other', '/mnt/disk1/backup/../other'] as $root) {
+            $job['snapshot']['root'] = $root;
+            $this->assertStringContainsString('Snapshot root', implode(' | ', $this->snapErrors($job)), $root);
+        }
+        $job['snapshot']['root'] = '/srv/backup/snapshots';
+        $job['targetMarker'] = '/srv/backup/.marker';
+        $errors = implode(' | ', $this->snapErrors($job));
+        $this->assertStringContainsString("Target marker '/srv/backup/.marker' must be a sub-directory of /mnt", $errors);
+        $this->assertStringContainsString("Snapshot root '/srv/backup/snapshots' must be a sub-directory of /mnt", $errors);
+    }
+
     /** @return array<string,array{0:array<string,string>}> */
     public static function wrongTransportProvider(): array
     {
         return [
-            'LOCAL'    => [['transport' => 'LOCAL', 'connectionId' => '']],
-            'DAEMON'   => [['transport' => 'DAEMON']],
-            'SSH PULL' => [['direction' => 'PULL']],
+            'LOCAL'       => [['transport' => 'LOCAL', 'connectionId' => '']],
+            'DAEMON'      => [['transport' => 'DAEMON']],
+            'DAEMON PULL' => [['transport' => 'DAEMON', 'direction' => 'PULL']],
         ];
     }
 
     /** @param array<string,string> $overrides */
     #[DataProvider('wrongTransportProvider')]
-    public function testSnapshotModeNeedsSshPush(array $overrides): void
+    public function testSnapshotModeNeedsSsh(array $overrides): void
     {
         $this->assertContains(
-            'Snapshot mode needs SSH transport and the PUSH direction.',
+            'Snapshot mode needs SSH transport and a PUSH or PULL direction.',
             $this->snapErrors($this->snapJob($overrides))
         );
     }
@@ -2201,6 +2251,49 @@ final class JobTest extends TestCase
         ], $errors);
         // The snapshot job does not protect its own root against itself.
         $this->assertSame([], array_filter(Job::protectedTargets([$snap], 'j-snap')));
+    }
+
+    public function testPullSnapshotsShareLocalScopeAcrossSourcesAndUnraidViews(): void
+    {
+        $snap = $this->pullSnapshot();
+        $other = $snap;
+        $other['id'] = 'j-other';
+        $other['connectionId'] = 'c-3';
+        $creds = $this->endpointCreds();
+        foreach (['/mnt/disk1/backup/snapshots/docs', '/mnt/user/backup/snapshots', '/mnt/user0/backup/snapshots/docs/nested'] as $root) {
+            $other['snapshot']['root'] = $root;
+            $this->assertCount(1, Job::snapshotRootErrors($snap, [$other], $creds), $root);
+            $this->assertCount(1, Job::snapshotRootErrors($other, [$snap], $creds), $root);
+        }
+        $other['snapshot']['root'] = '/mnt/user/backup/snapshots/photos';
+        $this->assertSame([], Job::snapshotRootErrors($snap, [$other], $creds));
+        $push = $this->snapJob(['id' => 'j-push'], ['root' => $snap['snapshot']['root']]);
+        $this->assertSame([], Job::snapshotRootErrors($snap, [$push], $creds));
+    }
+
+    public function testLocalMirrorsAndPullsCannotWriteInsidePullSnapshotRoot(): void
+    {
+        $snap = $this->pullSnapshot();
+        $alias = '/mnt/user/backup/snapshots/docs';
+        $local = $this->validLocalJob(['pairs' => [['local' => '/mnt/user/src/', 'remote' => "$alias/latest"]]]);
+        $ssh = $this->sshDeleteJob($alias, [
+            'direction' => 'PULL', 'connectionId' => 'c-3', 'rsyncOptions' => [],
+            'pairs' => [['local' => $alias, 'remote' => '/srv/src/']],
+        ]);
+        $daemon = $ssh;
+        $daemon['transport'] = 'DAEMON';
+        $daemon['pairs'][0]['remote'] = 'mod/src';
+        foreach ([$local, $ssh, $daemon] as $mirror) {
+            $this->assertCount(1, Job::snapshotRootErrors($snap, [$mirror]));
+            $this->assertCount(1, Job::snapshotRootErrors($mirror, [$snap]));
+        }
+        $this->assertSame([], Job::snapshotRootErrors($snap, [$this->sshDeleteJob($alias)]));
+        $targets = Job::protectedTargets([$snap], 'j-mirror', $this->endpointCreds());
+        $this->assertSame([[
+            'scope' => 'local', 'path' => $snap['snapshot']['root'], 'label' => 'the snapshot root of job "snap"',
+        ]], $targets);
+        $ssh['pairs'][0]['local'] = '/mnt/user/backup';
+        $this->assertCount(1, Job::ancestryErrors($ssh, ['delete' => true], $targets));
     }
 
     public function testMirrorOnlyJobSetsAreUnaffected(): void

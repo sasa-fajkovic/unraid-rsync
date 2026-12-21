@@ -109,6 +109,7 @@ final class SnapshotEndToEndTest extends TestCase
 
     private function map(string $p): string
     {
+        $p = str_replace('/mnt/e2e/drive/', $this->base . '/drive/', $p);
         return (string) preg_replace('#^/mnt/user/e2e-#', $this->src . '/', $p);
     }
 
@@ -141,20 +142,27 @@ final class SnapshotEndToEndTest extends TestCase
      */
     private function receiver(array $argv): array
     {
-        $cmd = (string) end($argv);
-        preg_match("/'ur-snapshot' '(\\w+)'/", $cmd, $m);
-        $this->ops[] = $m[1];
-        if ($m[1] === 'probe' && posix_geteuid() !== 0) {
+        if ($argv[0] === '/bin/sh') {
+            $op = $argv[4];
+            $command = array_map($this->map(...), $argv);
+        } else {
+            $cmd = (string) end($argv);
+            preg_match("/'ur-snapshot' '(\\w+)'/", $cmd, $m);
+            $op = $m[1];
+            $command = ['sh', '-c', $cmd];
+        }
+        $this->ops[] = $op;
+        if ($op === 'probe' && posix_geteuid() !== 0) {
             return ['exit' => 0, 'stdout' => "ur-snapshot 1\nuid 0\nnow {$this->clock}\nntp unknown\nionice no\nok\n", 'stderr' => ''];
         }
-        $p = proc_open(['sh', '-c', $cmd], [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $p = proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         $this->assertIsResource($p);
         $stdout = (string) stream_get_contents($pipes[1]);
         $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
         $exit = proc_close($p);
-        if ($m[1] === 'probe') {
+        if ($op === 'probe') {
             $stdout = (string) preg_replace('/^now \d+$/m', "now {$this->clock}", $stdout);
         }
         // /dev/shm is far below the 10 GiB free-space floor; keep `used` real.
@@ -195,6 +203,26 @@ final class SnapshotEndToEndTest extends TestCase
     }
 
     public function testFourRunsLinkUnchangedFilesPruneAndCleanUp(): void
+    {
+        $this->checkFourRuns();
+    }
+
+    public function testPullLinksUnchangedFilesPrunesAndCleansUpLocally(): void
+    {
+        $config = Config::load();
+        $job = &$config['jobs'][0];
+        $job['direction'] = 'PULL';
+        $job['snapshot']['root'] = '/mnt/e2e/drive/snapshots/e2e';
+        $job['targetMarker'] = '/mnt/e2e/drive/.unraid-rsync-target';
+        foreach ($job['pairs'] as $i => $pair) {
+            $job['pairs'][$i]['remote'] = $pair['local'];
+            $job['pairs'][$i]['local'] = '';
+        }
+        Config::save($config);
+        $this->checkFourRuns();
+    }
+
+    private function checkFourRuns(): void
     {
         // Run 1: the seed, a full copy.
         $this->runDay();

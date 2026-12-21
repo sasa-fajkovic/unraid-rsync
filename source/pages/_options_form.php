@@ -1619,7 +1619,7 @@ if (!function_exists('ur_emit_time_helpers')) {
             . <<<'JS'
 /* Render an epoch in the SERVER's timezone (never the browser's). See
  * ur_emit_time_helpers() for why. */
-window.urFmtLocal = function (epoch, withSeconds) {
+window.urFmtLocal = function (epoch, withSeconds, format) {
   var n = parseInt(epoch, 10);
   if (!n) { return '\u2014'; }
   var d = new Date(n * 1000);
@@ -1631,6 +1631,7 @@ window.urFmtLocal = function (epoch, withSeconds) {
   };
   if (withSeconds) { opts.second = '2-digit'; }
   try {
+    if (format) { return format(d, opts.timeZone); }
     /* 'sv-SE' is picked only because its format is already ISO-shaped. Some ICU
      * builds still put a comma between date and time for a component bag, so
      * normalise it - the column is fixed-width. */

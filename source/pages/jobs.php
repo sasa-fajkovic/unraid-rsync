@@ -73,6 +73,16 @@ try {
     $urConnections = [];
 }
 
+function ur_schedule_number(string $class, string $label, int $selected, int $first, int $last, bool $enabled): void
+{
+    echo '<select class="' . ur_h($class) . '" aria-label="' . ur_h(ur_t_text($label)) . '"' . ($enabled ? '' : ' disabled') . '>';
+    for ($i = $first; $i <= $last; $i++) {
+        $text = $first === 0 ? sprintf('%02d', $i) : (string) $i;
+        echo '<option value="' . $i . '"' . ($i === $selected ? ' selected' : '') . '>' . $text . '</option>';
+    }
+    echo '</select>';
+}
+
 /**
  * Render one editable job card. $index is either an int (an existing job's row
  * index) or the literal placeholder "__IDX__" for the JS template.
@@ -104,6 +114,7 @@ function ur_render_job_card($job, $index): void
     $pairs       = (isset($job['pairs']) && is_array($job['pairs'])) ? $job['pairs'] : [];
     $snapshot    = Config::normalizeSnapshot($job['snapshot'] ?? null);
     $snapOn      = $snapshot !== null;
+    $pullSnapshot = $transport === 'SSH' && $direction === 'PULL';
     $snapshot    = $snapshot ?? Config::defaultSnapshot();
     $opts        = (isset($job['rsyncOptions']) && is_array($job['rsyncOptions']))
         ? $job['rsyncOptions'] : Config::defaultRsyncOptions();
@@ -113,10 +124,23 @@ function ur_render_job_card($job, $index): void
 
     // The run controls sit beside the head, not inside it: the head is
     // role="button" and the shared accordion toggles on any click within it.
+    $weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    $preset = PageHelpers::scheduleFrequency($schedule);
+    $frequency = $manualOnly ? 'manual' : $preset;
+    [$minute, $hour, $monthDay, , $weekday] = explode(' ', $preset === 'custom' ? '0 3 * * *' : $schedule);
+    $time = sprintf('%02d:%02d', $hour === '*' ? 3 : (int) $hour, (int) $minute);
+    $scheduleLabel = match ($frequency) {
+        'manual' => ur_t_text('Manual only'),
+        'hourly' => sprintf(ur_t_text('Hourly at minute %d'), (int) $minute),
+        'daily' => sprintf(ur_t_text('Daily at %s'), $time),
+        'weekly' => sprintf(ur_t_text('Every %s at %s'), ur_t_text($weekdays[(int) $weekday]), $time),
+        'monthly' => sprintf(ur_t_text('Monthly on day %d at %s'), (int) $monthDay, $time),
+        default => $schedule,
+    };
     $summaryBits = array_filter([
         $enabled ? ur_t_text('Enabled') : ur_t_text('Disabled'),
         ur_t_text(PageHelpers::TRANSPORT_LABELS[$transport] ?? $transport),
-        $manualOnly ? ur_t_text('Manual') : $schedule,
+        $scheduleLabel,
     ]);
     $running = $hasId && PageHelpers::running($id);
     echo '<div class="ur-job-row">';
@@ -177,7 +201,7 @@ function ur_render_job_card($job, $index): void
     echo '<dt><label for="' . ur_h($idb . '_enabled') . '">' . ur_h(ur_t_text('Enabled')) . '</label>:</dt>';
     echo '<dd>';
     echo '<input type="hidden" name="' . ur_h($p . '[enabled]') . '" value="0">';
-    echo '<input type="checkbox" class="ur-switch" id="' . ur_h($idb . '_enabled') . '" name="' . ur_h($p . '[enabled]') . '" value="1"' . ($enabled ? ' checked' : '') . '>';
+    echo '<input type="checkbox" class="ur-switch ur-job-enabled" id="' . ur_h($idb . '_enabled') . '" name="' . ur_h($p . '[enabled]') . '" value="1"' . ($enabled ? ' checked' : '') . '>';
     echo '</dd>';
 
     // transport (drives whether Connection is required - see the JS toggle)
@@ -238,32 +262,46 @@ function ur_render_job_card($job, $index): void
     }
     echo '</dd>';
 
-    // manual-only toggle: when ON the job is never scheduled (no cron line) and
-    // the schedule field is hidden + not required; it runs only on demand.
-    echo '<dt><label for="' . ur_h($idb . '_manual') . '">' . ur_h(ur_t_text('Manual only (no schedule)')) . '</label>:</dt>';
-    echo '<dd>';
-    echo '<input type="hidden" name="' . ur_h($p . '[manualOnly]') . '" value="0">';
-    echo '<input type="checkbox" class="ur-switch ur-manual-only" id="' . ur_h($idb . '_manual') . '" name="' . ur_h($p . '[manualOnly]') . '" value="1"'
-        . ($manualOnly ? ' checked' : '') . ' data-idb="' . ur_h($idb) . '">';
-    echo '<div class="ur-hint">' . ur_h(ur_t_text('When ON, this job is never scheduled — it runs only when you click Run or Dry-run, and the schedule below is ignored.')) . '</div>';
-    echo '</dd>';
-
-    // schedule (5-field cron). Required UNLESS manual-only (then hidden); a hidden
-    // required field is "not focusable" and would block submit, so the `required`
-    // attribute + visual marker track the manual-only toggle (seeded here, kept in
-    // sync by JS).
-    $schedRowStyle = $manualOnly ? ' style="display:none"' : '';
-    echo '<dt class="ur-sched-row" id="' . ur_h($idb . '_schedrow_dt') . '"' . $schedRowStyle . '><label for="' . ur_h($idb . '_schedule') . '">' . ur_h(ur_t_text('Schedule (cron)')) . '</label>'
-        . '<abbr class="ur-required ur-sched-required" title="' . ur_h(ur_t_text('Required')) . '"' . ($manualOnly ? ' style="display:none"' : '') . '>*</abbr>:</dt>';
-    echo '<dd class="ur-sched-row" id="' . ur_h($idb . '_schedrow_dd') . '"' . $schedRowStyle . '>';
-    echo '<input type="text" class="ur-cron-input" id="' . ur_h($idb . '_schedule') . '" name="' . ur_h($p . '[schedule]') . '" value="' . ur_h($schedule) . '" placeholder="0 3 * * *"' . ($manualOnly ? '' : ' required') . '>';
-    // Live, plain-English reading of the cron expression (filled by JS on input)
-    // plus a field-order legend so the digit order is never guesswork.
-    echo '<div class="ur-cron-human" id="' . ur_h($idb . '_cronhuman') . '" aria-live="polite"></div>';
+    $showTime = in_array($frequency, ['daily', 'weekly', 'monthly'], true);
+    echo '<dt><label for="' . ur_h($idb . '_frequency') . '">' . ur_h(ur_t_text('Schedule')) . '</label>:</dt>';
+    echo '<dd class="ur-schedule" data-preset="' . ur_h($preset) . '">';
+    echo '<input type="hidden" class="ur-manual-only" name="' . ur_h($p . '[manualOnly]') . '" value="' . ($manualOnly ? '1' : '0') . '">';
+    echo '<div class="ur-schedule-fields">';
+    echo '<select class="ur-frequency" id="' . ur_h($idb . '_frequency') . '">';
+    foreach (['manual' => 'Manual only', 'hourly' => 'Hourly', 'daily' => 'Daily', 'weekly' => 'Weekly', 'monthly' => 'Monthly', 'custom' => 'Custom cron'] as $value => $label) {
+        echo '<option value="' . $value . '"' . ($frequency === $value ? ' selected' : '') . '>' . ur_h(ur_t_text($label)) . '</option>';
+    }
+    echo '</select>';
+    echo '<span data-show="weekly"' . ($frequency === 'weekly' ? '' : ' hidden') . '>' . ur_h(ur_t_text('on'));
+    echo ' <select class="ur-weekday" aria-label="' . ur_h(ur_t_text('Day of week')) . '"' . ($frequency === 'weekly' ? '' : ' disabled') . '>';
+    foreach ($weekdays as $day => $label) {
+        echo '<option value="' . $day . '"' . ((int) $weekday === $day ? ' selected' : '') . '>' . ur_h(ur_t_text($label)) . '</option>';
+    }
+    echo '</select></span>';
+    echo '<span data-show="monthly"' . ($frequency === 'monthly' ? '' : ' hidden') . '>' . ur_h(ur_t_text('on day'));
+    ur_schedule_number('ur-month-day', 'Day of month', max(1, (int) $monthDay), 1, 31, $frequency === 'monthly');
+    echo '</span>';
+    $showMinute = $showTime || $frequency === 'hourly';
+    echo '<span data-show="hourly daily weekly monthly"' . ($showMinute ? '' : ' hidden') . '>';
+    echo '<span data-show="hourly"' . ($frequency === 'hourly' ? '' : ' hidden') . '>' . ur_h(ur_t_text('at minute')) . '</span>';
+    echo '<span data-show="daily weekly monthly"' . ($showTime ? '' : ' hidden') . '>' . ur_h(ur_t_text('at'));
+    ur_schedule_number('ur-hour', 'Hour', $hour === '*' ? 3 : (int) $hour, 0, 23, $showTime);
+    echo '<span aria-hidden="true">:</span></span>';
+    ur_schedule_number('ur-minute', 'Minute', (int) $minute, 0, 59, $showMinute);
+    echo '</span>';
+    echo '<label data-show="custom"' . ($frequency === 'custom' ? '' : ' hidden') . '>' . ur_h(ur_t_text('Cron expression')) . ur_required_mark();
+    echo ' <input type="text" class="ur-cron-input" id="' . ur_h($idb . '_schedule') . '" name="' . ur_h($p . '[schedule]') . '" value="' . ur_h($schedule) . '" placeholder="0 3 * * *"' . ($frequency === 'custom' ? ' required' : '') . '></label>';
+    echo '</div>';
+    echo '<div class="ur-hint" data-show="manual"' . ($manualOnly ? '' : ' hidden') . '>' . ur_h(ur_t_text('This job is never scheduled. Use Run or Dry-run to start it.')) . '</div>';
+    echo '<div class="ur-hint ur-short-month"' . ($frequency === 'monthly' && (int) $monthDay > 28 ? '' : ' hidden') . '>' . ur_h(ur_t_text('Months without this day are skipped.')) . '</div>';
+    echo '<div data-show="custom"' . ($frequency === 'custom' ? '' : ' hidden') . '>';
+    echo '<div class="ur-cron-human" aria-live="polite"></div>';
     echo '<div class="ur-cron-legend"><code>* * * * *</code> = '
         . ur_h(ur_t_text('minute(0-59) hour(0-23) day-of-month(1-31) month(1-12) day-of-week(0-6, Sun=0)'))
         . ' &nbsp;·&nbsp; ' . ur_h(ur_t_text('e.g.')) . ' <code>0 3 * * *</code> = ' . ur_h(ur_t_text('03:00 daily'))
         . ', <code>*/15 * * * *</code> = ' . ur_h(ur_t_text('every 15 min')) . '</div>';
+    echo '</div>';
+    echo '<div class="ur-schedule-preview" aria-live="polite"' . ($enabled && !$manualOnly ? '' : ' hidden') . '></div>';
     echo '</dd>';
 
     // pairs
@@ -284,14 +322,14 @@ function ur_render_job_card($job, $index): void
     // decides), and a daemon module name on an SSH job fails with an opaque
     // link_stat error long after save; only the selected transport's paragraph shows.
     echo '<details class="ur-details"><summary>' . ur_h(ur_t_text('How pairs work')) . '</summary><p>'
-        . ur_h(ur_t_text('The LEFT box is always a path on this server; the RIGHT box is the path on the other host (SSH transport) or a second path on this server (Local transport). Which one is the source is set by Direction above: Push reads from the left, Pull reads from the right.'))
+        . ur_h(ur_t_text('Push reads from the left on this server. Pull reads from the right on the remote host. For Local jobs both paths are on this server.'))
         . '</p><p class="ur-for-transport" data-transport="SSH"' . ur_transport_style($transport, 'SSH') . '>'
-        . ur_h(ur_t_text('For an SSH job the right box must be an absolute filesystem path on the remote host - NOT an rsync daemon module name. If your NAS "Rsync Server" page shows only a module such as "backup", use the folder that module points at (for example /volume1/Backup/data).'))
+        . ur_h(ur_t_text('For SSH, use an absolute path on the remote host instead of an rsync daemon module name. If your NAS "Rsync Server" page shows only a module such as "backup", use the folder that module points at (for example /volume1/Backup/data).'))
         . '</p><p class="ur-for-transport" data-transport="DAEMON"' . ur_transport_style($transport, 'DAEMON') . '>'
         . ur_h(ur_t_text('For an rsync daemon job the right box is a MODULE reference on the daemon - just "rsync_bkp", or "rsync_bkp/photos" for a folder inside it. No host and no leading slash: the host, port, username and module secret all come from the Connection.'))
         . '</p></details>';
     echo '<div class="ur-snap-only"' . ur_snap_style($snapOn) . '><blockquote class="inline_help" style="display:block;margin:6px 0 0"><p>'
-        . ur_h(ur_t_text('In snapshot mode the right box is a sub-directory NAME instead of a path: each snapshot holds this pair under <root>/<stamp>/<name>/. Use 1 to 64 letters, digits, "_" or "-", starting with a letter or digit; "latest" is reserved, and each pair of the job needs its own name (compared ignoring case).'))
+        . ur_h(ur_t_text('In snapshot mode enter a sub-directory name for the destination. Each snapshot holds this pair under <root>/<stamp>/<name>/. Use 1 to 64 letters, digits, "_" or "-", starting with a letter or digit; "latest" is reserved, and each pair of the job needs its own name (compared ignoring case).'))
         . '</p><p>'
         . ur_h(ur_t_text('Seed: allow this pair\'s first copy without a previous snapshot to link against: a full copy. Every pair needs it on the job\'s first snapshot, and so does a pair added later. Once the pair is in a snapshot the flag has no effect and can be cleared.'))
         . '</p></blockquote></div>';
@@ -362,12 +400,14 @@ function ur_render_job_card($job, $index): void
     echo '<dd>';
     echo '<input type="hidden" name="' . ur_h($sp . '[enabled]') . '" value="0">';
     echo '<input type="checkbox" class="ur-switch ur-snap-toggle" id="' . ur_h($idb . '_snapon') . '" name="' . ur_h($sp . '[enabled]') . '" value="1"' . ($snapOn ? ' checked' : '') . '>';
-    echo '<blockquote class="inline_help"><p>' . ur_h(ur_t_text('When ON, every run writes a new dated copy (a snapshot) on the receiver instead of updating one mirror. SSH transport and Push only.')) . '</p></blockquote>';
+    echo '<blockquote class="inline_help"><p>' . ur_h(ur_t_text('When ON, every run writes a new dated copy (a snapshot) on the receiver instead of updating one mirror. Requires SSH. Push stores snapshots on the remote host. Pull stores them on this server.')) . '</p></blockquote>';
     echo '<div class="ur-snap-only"' . ur_snap_style($snapOn) . '><blockquote class="inline_help" style="display:block;margin:6px 0 0"><p>'
         . ur_h(ur_t_text('A snapshot is a complete, dated copy of every pair under <root>/<stamp>/ on the receiver. Files that did not change since the previous snapshot are hard links to it (rsync --link-dest), so each snapshot only costs the space of what changed. A snapshot counts only once its run finished cleanly; old ones are pruned by the retention below.'))
         . '</p><p>'
         . ur_h(ur_t_text('The target marker and its expected content above become mandatory, and the snapshot root must be the marker\'s directory or lie inside it. You create the root (mode 0700) and its .ur-snapshot-root file holding this job\'s id; the plugin never creates them.'))
-        . '</p><p>'
+        . '</p><p class="ur-snap-pull"' . ur_snap_style($pullSnapshot) . '>'
+        . ur_h(ur_t_text('Pull reads the remote source over SSH. Read-only access is enough. This server runs the hooks and manages the snapshots, including deletions. The connection’s sudo setting is ignored.'))
+        . '</p><p class="ur-snap-push"' . ur_snap_style(!$pullSnapshot) . '>'
         . ur_h(ur_t_text('The transfer\'s SSH login must be able to read the root as root: either log in as root, or point Remote rsync path at a wrapper on the receiver that runs rsync through sudo, and turn on "Use sudo on the receiver" on the connection.'))
         . '</p><p>'
         . ur_h(ur_t_text('Pruning starts as a dry run: it logs which snapshots it would delete and deletes none until you turn "Prune dry run" off. Unfinished copies left by failed runs are still cleaned up.'))
@@ -378,6 +418,11 @@ function ur_render_job_card($job, $index): void
     echo '<dt class="ur-snap-only"' . ur_snap_style($snapOn) . '><label for="' . ur_h($idb . '_snaproot') . '">' . ur_h(ur_t_text('Snapshot root')) . '</label>' . ur_required_mark() . ':</dt>';
     echo '<dd class="ur-snap-only"' . ur_snap_style($snapOn) . '><input type="text" class="ur-snap-field" id="' . ur_h($idb . '_snaproot') . '" name="' . ur_h($sp . '[root]')
         . '" value="' . ur_h($snapshot['root']) . '" placeholder="/mnt/backup/snapshots/appdata" spellcheck="false"' . ur_snap_disabled($snapOn) . '>';
+    echo '<div class="ur-hint ur-snap-pull"' . ur_snap_style($pullSnapshot) . '>' . ur_h(ur_t_text('Snapshot root and target marker on this Unraid server, under /mnt.')) . '</div>';
+    echo '<div class="ur-hint ur-snap-push"' . ur_snap_style(!$pullSnapshot) . '>' . ur_h(ur_t_text('Snapshot root and target marker on the remote host.')) . '</div>';
+    echo '<div class="ur-hint ur-snapshot-id">' . ($hasId
+        ? ur_h(ur_t_text('First line of .ur-snapshot-root')) . ' <code>' . ur_h($id) . '</code>'
+        : ur_h(ur_t_text('Apply the job to see the ID for .ur-snapshot-root here.'))) . '</div>';
     echo '<blockquote class="inline_help"><p>' . ur_h(ur_t_text('Absolute path on the receiver that holds this job\'s snapshots and nothing else; no other job may write into it. At least two directories deep, three under /mnt.')) . '</p></blockquote></dd>';
 
     echo '<dt class="ur-snap-only"' . ur_snap_style($snapOn) . '>' . ur_h(ur_t_text('Keep snapshots')) . ':</dt>';
@@ -475,25 +520,22 @@ function ur_hook_gutter_html(int $lines): string
  */
 function ur_render_pair_row(string $prefix, $k, array $pair, bool $snapOn, array $job = []): void
 {
-    // Both the local and remote paths of a pair are mandatory;
-    // mark them required so the browser blocks a half-filled pair before submit
-    // (the server re-enforces this and the path guardrails). In snapshot mode
-    // the sub name takes the remote's place; whichever one is inactive is
-    // disabled, so it is neither validated nor posted.
     $base = $prefix . '[pairs][' . $k . ']';
     $presentation = PageHelpers::pairPresentation($job);
-    echo '<div class="ur-pair-row">';
-    echo '<label class="ur-pair-path"><span class="ur-pair-local-label">' . ur_h(PageHelpers::t($presentation['local'])) . '</span>';
-    echo '<input type="text" name="' . ur_h($base . '[local]') . '" value="' . ur_h((string) ($pair['local'] ?? '')) . '" placeholder="/mnt/user/share/sub/" required>';
-    echo '</label><span class="ur-pair-arrow" aria-hidden="true">' . $presentation['arrow'] . '</span>';
-    echo '<label class="ur-pair-path ur-pair-remote-wrap"' . ($snapOn ? ' style="display:none"' : '') . '><span class="ur-pair-remote-label">' . ur_h(PageHelpers::t($presentation['remote'])) . '</span>';
-    echo '<input type="text" class="ur-pair-remote" name="' . ur_h($base . '[remote]') . '" value="' . ur_h((string) ($pair['remote'] ?? ''))
-        . '" placeholder="/mnt/disk/backup/ or /remote/path/on/host/"' . ($snapOn ? ' disabled style="display:none"' : ' required') . '>';
-    echo '</label><label class="ur-pair-path ur-snap-only"' . ur_snap_style($snapOn) . '><span>' . ur_h(PageHelpers::t('pairs.snapshotDest')) . '</span>';
-    echo '<input type="text" class="ur-snap-field ur-snap-only ur-pair-sub" name="' . ur_h($base . '[sub]') . '" value="' . ur_h((string) ($pair['sub'] ?? ''))
+    $hideLocal = $snapOn && ($job['transport'] ?? 'SSH') === 'SSH' && ($job['direction'] ?? 'PUSH') === 'PULL';
+    $hideRemote = $snapOn && !$hideLocal;
+    $subField = '<label class="ur-pair-path ur-snap-only"' . ur_snap_style($snapOn) . '><span>' . ur_h(PageHelpers::t('pairs.snapshotDest')) . '</span>'
+        . '<input type="text" class="ur-snap-field ur-snap-only ur-pair-sub" name="' . ur_h($base . '[sub]') . '" value="' . ur_h((string) ($pair['sub'] ?? ''))
         . '" placeholder="' . ur_h(ur_t_text('sub-directory name, e.g. appdata')) . '" spellcheck="false"'
-        . ($snapOn ? ' required' : ' disabled style="display:none"') . '>';
-    echo '</label>';
+        . ($snapOn ? ' required' : ' disabled style="display:none"') . '></label>';
+    echo '<div class="ur-pair-row">';
+    echo '<label class="ur-pair-path ur-pair-local-wrap"' . ur_snap_style(!$hideLocal) . '><span class="ur-pair-local-label">' . ur_h(PageHelpers::t($presentation['local'])) . '</span>';
+    echo '<input type="text" class="ur-pair-local" name="' . ur_h($base . '[local]') . '" value="' . ur_h((string) ($pair['local'] ?? '')) . '" placeholder="/mnt/user/share/sub/"' . ($hideLocal ? ' disabled' : ' required') . '></label>';
+    echo ($hideLocal ? $subField : '') . '<span class="ur-pair-arrow" aria-hidden="true">' . $presentation['arrow'] . '</span>';
+    echo '<label class="ur-pair-path ur-pair-remote-wrap"' . ur_snap_style(!$hideRemote) . '><span class="ur-pair-remote-label">' . ur_h(PageHelpers::t($presentation['remote'])) . '</span>';
+    echo '<input type="text" class="ur-pair-remote" name="' . ur_h($base . '[remote]') . '" value="' . ur_h((string) ($pair['remote'] ?? ''))
+        . '" placeholder="/mnt/disk/backup/ or /remote/path/on/host/"' . ($hideRemote ? ' disabled style="display:none"' : ' required') . '></label>';
+    echo $hideLocal ? '' : $subField;
     echo '<label class="ur-snap-only"' . ur_snap_style($snapOn) . '> <input type="checkbox" class="ur-snap-field" name="' . ur_h($base . '[seed]') . '" value="1"'
         . (!empty($pair['seed']) ? ' checked' : '') . ur_snap_disabled($snapOn) . '> ' . ur_h(ur_t_text('seed')) . '</label>';
     echo ' <button type="button" class="ur-pair-del ur-btn ur-btn-plain" data-ur-edit aria-label="' . ur_h(ur_t_text('Remove pair')) . '" title="' . ur_h(ur_t_text('Remove pair')) . '">&minus;</button>';
@@ -547,6 +589,14 @@ function ur_snap_disabled(bool $snapOn): string
 
 
 .ur-snap-status { font-size: 0.85em; color: var(--color-text-secondary, #666); }
+
+.ur-schedule [hidden] { display: none !important; }
+.ur-schedule-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.ur-schedule-fields span[data-show] { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ur-schedule-fields select { width: auto; margin: 0; padding-right: 1.4em; font-variant-numeric: tabular-nums; }
+.ur-schedule-fields .ur-cron-input { width: 16em; max-width: 100%; }
+.ur-schedule-preview { margin-top: 4px; min-height: 1.4em; line-height: 1.4; font-size: .92em; opacity: .8; }
+.ur-schedule .ur-short-month, .ur-schedule .ur-cron-legend { color: inherit; opacity: .8; }
 
 /* Live cron reading + field-order legend under the schedule input. */
 .ur-cron-human { margin-top: 4px; font-size: 0.9em; font-weight: bold; color: var(--blue-800, #1565c0); min-height: 1.1em; }
@@ -790,7 +840,7 @@ ur_emit_status_poller();
 
 <p>
   <?=_('Define independent rsync backup jobs. Each job has its own schedule and runs one rsync per source → destination pair (no cartesian product)')?>.
-  <?=_('Enabled jobs run automatically on their cron schedule; Next run shows when each will fire. You can also Run or Dry-run a job on demand')?>.
+  <?=_('Choose a schedule or select Manual only. Use Run or Dry-run to start a job on demand')?>.
   <?=_('The badge shows each job\'s live status (updated automatically while a job runs); click a job to edit it, and use the Logs button to view per-run output. Per-job notifications are sent through Unraid\'s notification system — pick when to notify with each job\'s Notify setting')?>. <?=ur_tz_note()?>
 </p>
 
@@ -921,8 +971,7 @@ ur_emit_status_poller();
     /* A cloned card defaults to SSH transport, so seed its Connection-required
      * state to match. */
     syncAllConnRequired();
-    syncAllManualOnly();
-    syncAllCronHuman();
+    bindSchedule(card);
     syncAllHookGutters();
     syncSnapshot(card);
     /* Filter reorder arrows + the "implied by -a" group in the cloned card
@@ -1167,9 +1216,7 @@ ur_emit_status_poller();
       syncConnRequired(t);
       syncTransport(t);
     } else if (t.classList.contains('ur-direction-select')) {
-      syncPairPresentation(t.closest('.ur-job-card'));
-    } else if (t.classList.contains('ur-manual-only')) {
-      syncManualOnly(t);
+      syncSnapshot(t.closest('.ur-job-card'));
     } else if (t.classList.contains('ur-snap-toggle')) {
       syncSnapshot(t.closest('.ur-job-card'));
     }
@@ -1183,7 +1230,7 @@ ur_emit_status_poller();
     var card = sel.closest ? sel.closest('.ur-job-card') : null;
     if (!card) { return; }
     var tr = sel.value;
-    syncPairPresentation(card);
+    syncSnapshot(card);
     var conn = document.getElementById(sel.getAttribute('data-conn'));
     if (conn) {
       Array.prototype.forEach.call(conn.options, function (o) {
@@ -1252,50 +1299,118 @@ ur_emit_status_poller();
     card.querySelectorAll('.ur-pair-arrow').forEach(function (el) { el.textContent = pull ? '←' : '→'; });
   }
 
-  /* Snapshot mode switch: show + enable the snapshot fields and each pair's sub
-   * name and seed, and hide + disable the remote path, or the reverse. A
-   * disabled control is neither validated nor posted, so `required` only bites
-   * on the visible one. Mirrors ur_render_job_card()'s server-seeded state. */
   function syncSnapshot(card) {
     if (!card) { return; }
     syncPairPresentation(card);
     var toggle = card.querySelector('.ur-snap-toggle');
     var on = !!(toggle && toggle.checked);
-    card.querySelectorAll('.ur-pair-remote-wrap').forEach(function (el) { el.style.display = on ? 'none' : ''; });
-    Array.prototype.forEach.call(card.querySelectorAll('.ur-snap-only'), function (el) { el.style.display = on ? '' : 'none'; });
-    Array.prototype.forEach.call(card.querySelectorAll('.ur-snap-field'), function (el) { el.disabled = !on; });
-    Array.prototype.forEach.call(card.querySelectorAll('.ur-pair-sub'), function (el) { el.required = on; });
-    Array.prototype.forEach.call(card.querySelectorAll('.ur-pair-remote'), function (el) {
-      el.style.display = on ? 'none' : '';
-      el.disabled = on;
-      el.required = !on;
+    var pull = card.querySelector('.ur-transport-select').value === 'SSH' && card.querySelector('.ur-direction-select').value === 'PULL';
+    card.querySelectorAll('.ur-snap-only').forEach(function (el) { el.style.display = on ? '' : 'none'; });
+    card.querySelectorAll('.ur-snap-field').forEach(function (el) { el.disabled = !on; });
+    card.querySelectorAll('.ur-snap-pull').forEach(function (el) { el.style.display = pull ? '' : 'none'; });
+    card.querySelectorAll('.ur-snap-push').forEach(function (el) { el.style.display = pull ? 'none' : ''; });
+    card.querySelectorAll('.ur-pair-row').forEach(function (row) {
+      var sub = row.querySelector('.ur-pair-sub');
+      sub.required = on;
+      var arrow = row.querySelector('.ur-pair-arrow');
+      if (on && pull) { arrow.before(sub.parentElement); }
+      else { row.querySelector('.ur-pair-remote-wrap').after(sub.parentElement); }
+      ['local', 'remote'].forEach(function (side) {
+        var input = row.querySelector('.ur-pair-' + side);
+        var hidden = on && side === (pull ? 'local' : 'remote');
+        input.parentElement.style.display = input.style.display = hidden ? 'none' : '';
+        input.disabled = hidden;
+        input.required = !hidden;
+      });
     });
   }
   function syncAllSnapshot() {
     Array.prototype.forEach.call(document.querySelectorAll('#ur-jobs-container .ur-job-card'), syncSnapshot);
   }
 
-  /* Manual-only toggle: hide the schedule row and drop its `required` when ON (a
-   * hidden required field is "not focusable" and would block Apply), restore when
-   * OFF. Mirrors the server-seeded initial state. */
-  function syncManualOnly(cb) {
-    if (!cb || !cb.getAttribute) { return; }
-    var idb = cb.getAttribute('data-idb');
-    if (!idb) { return; }
-    var on = cb.checked;
-    ['_schedrow_dt', '_schedrow_dd'].forEach(function (s) {
-      var el = document.getElementById(idb + s);
-      if (el) { el.style.display = on ? 'none' : ''; }
+  function schedulePreview(epoch) {
+    if (!epoch) { return urI18n('cron.noRun', 'No matching run found for this schedule.'); }
+    return window.urFmtLocal(epoch, false, function (date, zone) {
+      var lang = document.documentElement.lang || 'en-GB';
+      var day = date.toLocaleDateString(/^en\b/i.test(lang) ? 'en-GB' : lang, {
+        timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'
+      });
+      var time = date.toLocaleTimeString('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+      return urI18n('cron.preview', 'Next run · %s at %s (%s)', day, time, zone);
     });
-    var input = document.getElementById(idb + '_schedule');
-    if (input) { input.required = !on; }
-    var dt = document.getElementById(idb + '_schedrow_dt');
-    var mark = dt ? dt.querySelector('.ur-sched-required') : null;
-    if (mark) { mark.style.display = on ? 'none' : ''; }
   }
-  function syncAllManualOnly() {
-    var cbs = document.querySelectorAll('.ur-manual-only');
-    Array.prototype.forEach.call(cbs, syncManualOnly);
+
+  function bindSchedule(card) {
+    var box = card.querySelector('.ur-schedule');
+    var frequency = box.querySelector('.ur-frequency');
+    var manual = box.querySelector('.ur-manual-only');
+    var cron = box.querySelector('.ur-cron-input');
+    var minute = box.querySelector('.ur-minute');
+    var hour = box.querySelector('.ur-hour');
+    var weekday = box.querySelector('.ur-weekday');
+    var day = box.querySelector('.ur-month-day');
+    var human = box.querySelector('.ur-cron-human');
+    var enabled = card.querySelector('.ur-job-enabled');
+    var preview = box.querySelector('.ur-schedule-preview');
+    var custom = box.dataset.preset === 'custom' ? cron.value : null;
+    var timer, revision = 0;
+
+    function previewSchedule() {
+      var edit = ++revision;
+      clearTimeout(timer);
+      preview.dataset.edited = '1';
+      preview.textContent = '';
+      preview.hidden = frequency.value === 'manual' || !enabled.checked;
+      if (preview.hidden || box.querySelector(':invalid')) { return; }
+      timer = setTimeout(function () {
+        window.urAjax.postForm(HANDLER_URL, { action: 'previewSchedule', schedule: cron.value }, CSRF_TOKEN, { timeoutMs: 10000 })
+          .then(function (res) {
+            if (edit !== revision || !card.isConnected) { return; }
+            if (!res.ok || !res.body || !res.body.ok) {
+              preview.textContent = urI18n('preview.failed', 'Preview failed');
+            } else if (!res.body.valid) {
+              human.textContent = '';
+              preview.textContent = urI18n('cron.invalid', 'Enter a valid five-field cron expression.');
+            } else {
+              if (res.body.nextRun === null) { human.textContent = ''; }
+              preview.textContent = schedulePreview(res.body.nextRun);
+            }
+          });
+      }, 300);
+    }
+
+    function editSchedule(ev) {
+      var mode = frequency.value;
+      markDirty(card);
+      if (ev.target === frequency) {
+        manual.value = mode === 'manual' ? '1' : '0';
+        box.querySelectorAll('[data-show]').forEach(function (group) {
+          group.hidden = group.dataset.show.split(' ').indexOf(mode) === -1;
+        });
+        box.querySelectorAll('[data-show] select').forEach(function (field) {
+          field.disabled = !!field.closest('[data-show][hidden]');
+        });
+        cron.required = mode === 'custom';
+        if (mode === 'custom' && custom !== null) { cron.value = custom; }
+      }
+      if (ev.target === cron) { custom = cron.value; }
+      if (mode !== 'manual' && mode !== 'custom' && !box.querySelector(':invalid')) {
+        var expression = [minute.value, mode === 'hourly' ? '*' : hour.value,
+          mode === 'monthly' ? day.value : '*', '*', mode === 'weekly' ? weekday.value : '*'];
+        var generated = expression.join(' ');
+        var original = cron.defaultValue.replace(/\b0+(?=\d)/g, '');
+        cron.value = generated === original ? cron.defaultValue : generated;
+      }
+      box.querySelector('.ur-short-month').hidden = mode !== 'monthly' || +day.value <= 28;
+      human.textContent = mode === 'custom' ? describeCron(cron.value) : '';
+      previewSchedule();
+    }
+
+    box.addEventListener('input', editSchedule);
+    box.addEventListener('change', editSchedule);
+    enabled.addEventListener('change', previewSchedule);
+    if (frequency.value === 'custom') { human.textContent = describeCron(cron.value); }
+    if (!card.hasAttribute('data-jobid')) { previewSchedule(); }
   }
 
   /* Line-number gutter + auto-height for the pre/post hook editors
@@ -1359,16 +1474,9 @@ ur_emit_status_poller();
     }
   }, true);
 
-  /* The plain-English cron reading as the Schedule field is typed (the card
-   * title follows the Name field through the shared accordion). */
   document.addEventListener('input', function (ev) {
     var t = ev.target;
-    if (!t || !t.name) { return; }
-    if (t.classList && t.classList.contains('ur-cron-input')) {
-      updateCronHuman(t);
-    } else if (t.classList && t.classList.contains('ur-hook-ta')) {
-      syncHookGutter(t);
-    }
+    if (t && t.classList && t.classList.contains('ur-hook-ta')) { syncHookGutter(t); }
   });
 
   /* Translate a 5-field cron expression into a short plain-English phrase. Covers
@@ -1420,17 +1528,6 @@ ur_emit_status_poller();
     else if (everyDay) { text = urI18n('cron.everyDay', '%s every day', timeStr); }
     else { text = timeStr + ' ' + parts.join(' '); }
     return text.charAt(0).toUpperCase() + text.slice(1) + '.';
-  }
-
-  function updateCronHuman(input) {
-    var idb = input.id.replace(/_schedule$/, '');
-    var out = document.getElementById(idb + '_cronhuman');
-    if (!out) { return; }
-    out.textContent = describeCron(input.value);
-  }
-  function syncAllCronHuman() {
-    var ins = document.querySelectorAll('.ur-cron-input');
-    Array.prototype.forEach.call(ins, updateCronHuman);
   }
 
   /* Seed the Connection-required state on load for every existing card (the
@@ -1520,6 +1617,12 @@ ur_emit_status_poller();
       if (!s) { return; }
       var sel = '[data-jobid="' + U.cssEsc(jobId) + '"]';
       document.querySelectorAll('.ur-state-badge' + sel).forEach(function (b) { window.urBadge.apply(b, s.state); });
+      var preview = document.querySelector('#ur-jobs-container .ur-job-card' + sel + ' .ur-schedule-preview:not([data-edited])');
+      if (preview) {
+        preview.hidden = !s.enabled || s.manualOnly;
+        var label = preview.hidden ? '' : schedulePreview(s.nextRun);
+        if (preview.textContent !== label) { preview.textContent = label; }
+      }
       renderTimes(jobId, s, now);
       syncRunButtons(jobId, !!s.running);
       document.querySelectorAll('.ur-job-abort' + sel).forEach(function (b) { b.disabled = !s.running; });
@@ -1705,8 +1808,7 @@ ur_emit_status_poller();
    * state for all rendered cards. (The hook gutter is already correct from
    * the server-side render; this just keeps JS and markup in lockstep.) */
   syncAllConnRequired();
-  syncAllManualOnly();
-  syncAllCronHuman();
+  document.querySelectorAll('#ur-jobs-container .ur-job-card').forEach(bindSchedule);
   syncAllHookGutters();
   syncAllSnapshot();
 })();

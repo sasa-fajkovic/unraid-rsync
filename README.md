@@ -21,8 +21,8 @@ Run multiple **independent** rsync jobs, each with:
 - a **transport**: **SSH** (push to or pull from a remote host), **rsync
   daemon** (an `rsyncd` module on a NAS or another server), or **Local** (both
   sides are paths on this server, confined under `/mnt`);
-- its own cron schedule (per-job, not one global schedule), with its live
-  **Next run** shown on the job;
+- its own [schedule](#scheduling-how-it-works) with frequency presets, custom
+  cron and a live **Next run** preview;
 - a curated, **whitelisted** set of rsync flags exposed as checkboxes and value
   inputs (no free-form flag string — destructive flags are gated with
   guardrails), each with native **inline help** (`?`-on-hover → blue box);
@@ -30,7 +30,7 @@ Run multiple **independent** rsync jobs, each with:
 - pre/post hooks and a per-job log level;
 - live **state badges**, a **per-run log viewer**, and last-run reporting;
 - optional **notifications** through Unraid's native notification system;
-- optional **snapshot mode** (SSH push): dated, hard-linked versioned copies
+- optional **snapshot mode** (SSH Push or Pull): dated, hard-linked versioned copies
   with retention instead of one mirror (see [Snapshot mode](#snapshot-mode)).
 
 ### Transports
@@ -88,29 +88,38 @@ deleted by a retention policy (daily / weekly / monthly). A run that looks
 wrong (far fewer files, runaway growth) still commits but puts all deletions on
 hold and alerts you.
 
-**Requirements:** SSH transport and Push direction; a receiver with GNU
-coreutils and util-linux; root on the receiver (log in as root, or passwordless
-sudo plus **Use sudo on the receiver** on the connection); rsync 3.2.4 or newer
-on both ends; **Preserve times** on; and a target marker with expected content
-(a UUID) on the backup drive.
+Choose which server runs the SSH job. The **receiver** always stores and prunes the snapshots.
+
+| Direction | Run the job on | SSH login needs | Snapshot root and marker |
+| --- | --- | --- | --- |
+| **Pull** | Backup Unraid server | Read access to the source | Local, on a mounted drive under `/mnt` |
+| **Push** | Source Unraid server | Root access on the receiver, directly or via sudo | Remote, on the receiver |
+
+With Pull, the source needs no login to the backup server. Remove any old write
+access from the source if you want that separation. Both modes need GNU coreutils
+and util-linux on the receiver, rsync 3.2.4 or newer on both ends, **Preserve times**
+and a target marker with expected content (a UUID) on the backup drive.
 
 **Quick start** (example paths; the guide explains each step):
 
 1. On the receiver, as root, create the target marker:
    `cat /proc/sys/kernel/random/uuid > /mnt/backup/.unraid-rsync-target`.
-2. Create the snapshot root (mode 0700) and its sentinel holding the job id:
-   `mkdir -m 0700 /mnt/backup/snapshots/appdata` and
-   `printf '%s\n' j-appdata > /mnt/backup/snapshots/appdata/.ur-snapshot-root`.
-   The plugin never creates either, so a missing drive is never mistaken for an
-   empty one.
-3. Non-root login only: allow passwordless sudo for `sh` and rsync, set the
+2. **Push with a non-root login only.** Allow passwordless sudo for `sh` and rsync, set the
    job's **Remote rsync path** to a sudo wrapper, and tick **Use sudo on the
    receiver** ([details](docs/snapshot-mode.md#setup-step-by-step)).
-4. In the job: SSH, Push, the marker and its content, **Snapshot mode** on, the
-   snapshot root and the retention; give each pair a sub-directory name and
-   tick **seed** for the first run. Apply.
-5. **Dry-run**, then **Run**. Leave **Prune dry run** on until the logged
-   `Prune plan:` lines look right, then turn it off.
+3. Choose SSH and **Pull** or **Push**. Fill in the marker and its content,
+   enable **Snapshot mode**, and set the root and retention. Give each pair a
+   source path and a sub-directory name. Tick **seed** for the first full copy,
+   select **Manual only** and click **Apply**.
+4. On the receiver, create the snapshot root (mode 0700) and its sentinel.
+   Replace `j-appdata` with the ID shown under **Snapshot root** in the saved job.
+   ```sh
+   mkdir -p /mnt/backup/snapshots
+   mkdir -m 0700 /mnt/backup/snapshots/appdata
+   printf '%s\n' j-appdata > /mnt/backup/snapshots/appdata/.ur-snapshot-root
+   ```
+5. **Dry-run**, then **Run**. Check the backup before scheduling it. Leave
+   **Prune dry run** on until the logged `Prune plan:` lines look right.
 
 ## What ships today
 
@@ -150,9 +159,8 @@ on both ends; **Preserve times** on; and a target marker with expected content
 - A safe rsync **execution engine** (whitelisted flags built as an argv array,
   path guardrails) with manual **Run / Dry-run / Abort** per job, and native
   **inline help** on every rsync flag and option.
-- **Per-job cron scheduling**: each enabled job runs on its own 5-field cron
-  schedule, and its **Next run** is shown on the job (`manual (on demand)` for
-  a run-on-demand job).
+- **Per-job scheduling** with hourly, daily, weekly and monthly presets, custom
+  cron, a **Next run** preview and a **Manual only** option.
 - **Live status badges** in clear status colors —
   **success** (green), **warning** (orange; also partial and timeout),
   **failed** (red; also crashed), **aborted** (grey), **skipped** and **never
@@ -205,7 +213,7 @@ on both ends; **Preserve times** on; and a target marker with expected content
   previous one still runs). `failure-only` sends every non-normal one;
   `success-only` every normal one except aborts and skips. `notify init` is run
   on install so notifications work out of the box.
-- **Snapshot mode** for SSH push jobs: dated, hard-linked versioned copies
+- **Snapshot mode** for SSH Push and Pull jobs keeps dated, hard-linked copies
   with daily / weekly / monthly retention, a completion gate, a suspect-run hold,
   and `/boot` (flash drive) backup. See the
   [snapshot mode guide](docs/snapshot-mode.md).
@@ -214,7 +222,18 @@ on both ends; **Preserve times** on; and a target marker with expected content
 
 ### Scheduling (how it works)
 
-Each **enabled** job contributes one line to a single cron file that the plugin
+In **Jobs → Schedule**, choose **Hourly** (minute), **Daily** (time),
+**Weekly** (weekday and time), **Monthly** (day and time), or **Custom cron**
+for a five-field expression. Months without the selected day are skipped.
+For example, the 31st skips April. When you edit an enabled schedule, the preview
+shows the next run in the Unraid server's time zone.
+
+Simple existing schedules open in the matching preset. More complex expressions
+such as `0 3 * * 1-5` stay editable as Custom cron. **Manual only** remembers
+the schedule and lets you use **Run** and **Dry-run** on demand. Switching to
+presets needs no configuration migration.
+
+Each **enabled, scheduled** job contributes one line to a single cron file that the plugin
 regenerates from `config.json` on every relevant change:
 
 ```

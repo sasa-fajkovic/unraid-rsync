@@ -278,7 +278,7 @@ function ur_render_connection_card($conn, $index, array $keys): void
     echo '<dd class="ur-ssh-only"' . $sshOnlyStyle . '>';
     echo '<input type="hidden" name="' . ur_h($p . '[useSudo]') . '" value="0">';
     echo '<input type="checkbox" class="ur-switch" id="' . ur_h($idb . '_sudo') . '" name="' . ur_h($p . '[useSudo]') . '" value="1"' . (($conn['useSudo'] ?? false) === true ? ' checked' : '') . '>';
-    echo '<blockquote class="inline_help"><p>' . ur_h(ur_t_text('For snapshot-mode jobs whose SSH login is not root: the snapshot helper then runs through sudo -n sh, so that user needs passwordless sudo for sh on the receiver. Only the snapshot helper uses it; transfers and mirror jobs are unaffected. Leave OFF when the login is root.')) . '</p></blockquote>';
+    echo '<blockquote class="inline_help"><p>' . ur_h(ur_t_text('For Push snapshots with a non-root SSH login only. Pull ignores this setting. When enabled, the snapshot helper runs through sudo -n sh, so that user needs passwordless sudo for sh on the receiver. Only the snapshot helper uses it; transfers and mirror jobs are unaffected. Leave OFF when the login is root.')) . '</p></blockquote>';
     echo '</dd>';
 
     // Pinned host key: shown as type + fingerprint. The textarea still posts the

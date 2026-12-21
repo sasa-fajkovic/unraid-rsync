@@ -94,6 +94,28 @@ final class PageHelpersTest extends TestCase
         }
     }
 
+    public function testOnlySimpleValidSchedulesUsePresets(): void
+    {
+        foreach ([
+            '0 * * * *' => 'hourly',
+            '59 * * * *' => 'hourly',
+            '05 03 * * *' => 'daily',
+            '0 0 * * 0' => 'weekly',
+            '59 23 * * 6' => 'weekly',
+            '0 0 1 * *' => 'monthly',
+            '0 0 31 * *' => 'monthly',
+        ] as $schedule => $frequency) {
+            $this->assertSame($frequency, PageHelpers::scheduleFrequency($schedule), $schedule);
+        }
+        foreach ([
+            '* * * * *', '0 3 * * 7', '0 3 * * SUN', '0 3 * * 1-5', '0,30 3 * * *',
+            '*/30 * * * *', '0 3 1 * 1', '0 3 1 4 *', '0 3 */2 * *', '0 24 * * *',
+            '60 * * * *', '0 3 32 * *', '', 'invalid',
+        ] as $schedule) {
+            $this->assertSame('custom', PageHelpers::scheduleFrequency($schedule), $schedule);
+        }
+    }
+
     public function testManualOnlyWinsOverDisabledAndSchedule(): void
     {
         $job = ['manualOnly' => true, 'enabled' => false, 'schedule' => '0 3 * * *'];

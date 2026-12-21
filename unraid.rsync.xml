@@ -10,11 +10,11 @@
 A native Unraid 7.x plugin that schedules and monitors multiple rsync backup jobs over SSH, to an rsync daemon (rsyncd), or locally between two paths on the server. Optional snapshot mode keeps dated, hard-linked versioned backups with retention.
   </Overview>
   <Description>
-Unraid Rsync schedules and monitors multiple independent rsync backup jobs, each with its own cron schedule (or manual-only), source-&gt;destination pairs and rsync options.
+Unraid Rsync schedules and monitors multiple independent rsync backup jobs, each with its own schedule, source-&gt;destination pairs and rsync options. Choose hourly, daily, weekly, monthly, custom cron or manual only. Preview the next run in server time.
 
 Features: three transports (SSH push or pull, rsync daemon modules on a NAS, local paths under /mnt); reusable SSH connections with existing-key-file, managed-key or password auth (nothing extra to install); a whitelisted rsync option set with inline help and guardrails for destructive flags; an optional target marker so nothing is written to an unmounted drive; pre/post hooks with timeouts; live status badges, a per-run log viewer with full-log download, History across all jobs, an Overview tab and a Dashboard widget.
 
-Snapshot mode (SSH push): every run writes a dated copy on the receiver, unchanged files are hard links to the previous one, and only runs that finished cleanly count. Daily, weekly and monthly retention with careful pruning (a prune dry run first, a per-run deletion limit, pins), a suspect-run hold that stops all deletions when a run looks wrong (far fewer files, runaway growth), and backup of the Unraid flash drive (/boot).
+Snapshot mode supports SSH push and pull. Pull lets the backup server manage its own snapshots with read-only access to the source. Every run writes a dated copy on the receiver, unchanged files are hard links to the previous one, and only runs that finished cleanly count. Daily, weekly and monthly retention with careful pruning (a prune dry run first, a per-run deletion limit, pins), a suspect-run hold that stops all deletions when a run looks wrong (far fewer files, runaway growth), and backup of the Unraid flash drive (/boot).
 
 Notifications through Unraid's own system, with importance by cause (alert, warning, normal), plus crash detection for runs cut off by a crash or reboot.
 
