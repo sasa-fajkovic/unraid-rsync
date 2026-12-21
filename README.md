@@ -14,6 +14,17 @@ plugins.
 > trust it for unattended backups. That is ordinary rsync hygiene, not a
 > disclaimer of missing features — everything described below ships today.
 
+![Overview showing the last successful backup and next scheduled run for three jobs](docs/screenshots/overview.png)
+
+<details>
+<summary>Set up a daily SSH pull from a NAS</summary>
+
+![Jobs editor with SSH Pull selected and a daily schedule at 02:00](docs/screenshots/jobs.png)
+
+</details>
+
+*Screenshots use sample jobs and a local dark theme. Styling varies by Unraid theme.*
+
 ## What it does
 
 Run multiple **independent** rsync jobs, each with:
