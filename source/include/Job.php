@@ -48,6 +48,7 @@ class Job
      * rejected outright (system dirs, the boot flash, etc.).
      */
     const ALLOWED_LOCAL_ROOT = '/mnt';
+    private const BOOT_SOURCE_HINT = 'Use "/boot/" (with the trailing slash) so the copy lands in <sub>/ and the excludes match.';
 
     /**
      * Bare roots that must never be a source or destination on their own (only
@@ -428,9 +429,6 @@ class Job
         }
         $deleteOn    = !empty($opts['delete']) || !empty($opts['deleteExcluded']);
         $maxDelete   = trim((string) ($opts['maxDelete'] ?? ''));
-        // Snapshot mode writes to <root>/<stamp>/<sub>, never to `remote`, and
-        // forces delete off, so snapshotErrors() replaces the remote-path and
-        // --delete destination rules.
         $snapshotOn  = Config::normalizeSnapshot($job['snapshot'] ?? null) !== null;
 
         foreach ($pairs as $i => $pair) {
@@ -480,7 +478,7 @@ class Job
     }
 
     /**
-     * Snapshot-mode rules beyond the options: SSH + PUSH only, the root, the
+     * Snapshot-mode rules beyond the options: SSH only, the root, the
      * mandatory target marker, retention bounds and the pair `sub` names, plus
      * snapshotOptionErrors(). [] when the job's snapshot block is off.
      *
@@ -495,10 +493,11 @@ class Job
             return [];
         }
         $errors = [];
-        if ($transport !== 'SSH' || $direction !== 'PUSH') {
-            $errors[] = 'Snapshot mode needs SSH transport and the PUSH direction.';
+        if ($transport !== 'SSH' || !in_array($direction, self::DIRECTIONS, true)) {
+            $errors[] = 'Snapshot mode needs SSH transport and a PUSH or PULL direction.';
         }
 
+        $dest   = self::sides($job, $transport)['dst'];
         $root   = $snap['root'];
         $label  = 'Snapshot root';
         $rootOk = false;
@@ -509,6 +508,8 @@ class Job
             $errors = array_merge($errors, $raw);
         } elseif ($root[0] !== '/') {
             $errors[] = "$label must be an absolute path.";
+        } elseif ($dest === 'local' && ($localErrors = self::checkLocalPath($root, $label)) !== []) {
+            $errors = array_merge($errors, $localErrors);
         } elseif (!self::isDeepRemoteDeleteTarget($root)) {
             $errors[] = "$label '$root' must be at least two directories deep (for example /srv/snapshots) "
                 . 'and not a bare /mnt/<disk> root.';
@@ -542,12 +543,11 @@ class Job
 
         $seen = [];
         foreach ((is_array($job['pairs'] ?? null) ? $job['pairs'] : []) as $i => $pair) {
-            $n      = (int) $i + 1;
-            $pair   = is_array($pair) ? $pair : [];
-            $remote = trim((string) ($pair['remote'] ?? ''));
-            $sub    = trim((string) ($pair['sub'] ?? ''));
-            if ($remote !== '') {
-                $errors[] = "Pair #$n: in snapshot mode the destination is <root>/<stamp>/<sub>; leave the remote path empty.";
+            $n    = (int) $i + 1;
+            $pair = is_array($pair) ? $pair : [];
+            $sub  = trim((string) ($pair['sub'] ?? ''));
+            if (trim((string) ($pair[$dest] ?? '')) !== '') {
+                $errors[] = "Pair #$n: in snapshot mode the destination is <root>/<stamp>/<sub>; leave the $dest path empty.";
             }
             if ($sub === '') {
                 $errors[] = "Pair #$n: a snapshot sub-directory name is required.";
@@ -791,9 +791,8 @@ class Job
      * (Runner::guardrailErrors, $saveN = 0) so the two cannot disagree. Only the
      * wording differs - save time names the pair and its role ("Pair #1
      * destination (remote)"), run time the field ("remote path", which the
-     * preflight prefixes with the pair) - plus two save-only rules: a snapshot
-     * job skips the --delete destination rule there (snapshotErrors() covers
-     * its root), and an SSH path that looks like a daemon module earns a warning.
+     * preflight prefixes with the pair) - plus a save-only warning for an
+     * SSH path that looks like a daemon module.
      *
      * @param array<string,mixed> $job
      * @param array<string,mixed> $pair
@@ -802,13 +801,14 @@ class Job
      */
     public static function pairErrors(array $job, array $pair, string $transport, array $opts, int $saveN = 0): array
     {
-        $errors     = [];
-        $warnings   = [];
-        $atSave     = $saveN > 0;
-        $local      = trim((string) ($pair['local'] ?? ''));
-        $remote     = trim((string) ($pair['remote'] ?? ''));
-        $sides      = self::sides($job, $transport);
-        $snapshotOn = Config::normalizeSnapshot($job['snapshot'] ?? null) !== null;
+        $errors       = [];
+        $warnings     = [];
+        $atSave       = $saveN > 0;
+        $local        = trim((string) ($pair['local'] ?? ''));
+        $remote       = trim((string) ($pair['remote'] ?? ''));
+        $sides        = self::sides($job, $transport);
+        $snapshotOn   = Config::normalizeSnapshot($job['snapshot'] ?? null) !== null;
+        $pullSnapshot = $snapshotOn && $sides['dst'] === 'local';
 
         if ($atSave) {
             $localRole   = $sides['dst'] === 'remote' ? 'source' : 'destination';
@@ -825,20 +825,16 @@ class Job
             $remoteNone  = "$remoteLabel is required.";
         }
 
-        if ($local === '') {
-            $errors[] = $localNone;
-        } else {
+        if ($local !== '') {
             $errors = array_merge($errors, self::pairLocalErrors($job, $transport, $local, $localLabel));
+        } elseif (!$pullSnapshot) {
+            $errors[] = $localNone;
         }
 
-        // Snapshot mode writes to <root>/<stamp>/<sub>, never to `remote`:
-        // snapshotErrors() checks `remote` and `sub` instead.
-        if ($snapshotOn && $atSave) {
+        if ($snapshotOn && !$pullSnapshot) {
             return ['errors' => $errors, 'warnings' => $warnings];
         }
-        if ($snapshotOn) {
-            // run time still applies the --delete rule below
-        } elseif ($remote === '') {
+        if ($remote === '') {
             $errors[] = $remoteNone;
         } elseif ($transport === 'LOCAL') {
             $errors = array_merge($errors, self::checkLocalPath($remote, $remoteLabel));
@@ -848,20 +844,26 @@ class Job
             $errors = array_merge($errors, self::checkDaemonModule($remote, $remoteLabel));
         } else {
             $errors = array_merge($errors, self::checkRemotePath($remote, $remoteLabel));
+            if ($pullSnapshot) {
+                $errors = array_merge($errors, self::rawPathErrors($remote, $remoteLabel));
+                if ($remote !== '/boot/' && self::atOrInside(self::normalizePath($remote), '/boot')) {
+                    $errors[] = "$remoteLabel '$remote': " . self::BOOT_SOURCE_HINT;
+                }
+            }
             $note   = $atSave ? self::daemonModuleNote($remote) : '';
             if ($note !== '') {
                 $warnings[] = "$remoteLabel path '$remote' $note";
             }
         }
 
-        if (!$snapshotOn && $errors === [] && !in_array($transport, ['SSH', 'DAEMON'], true)
+        if ($errors === [] && !in_array($transport, ['SSH', 'DAEMON'], true)
             && self::pathsOverlap($local, $remote)) {
             $errors[] = ($atSave ? "Pair #$saveN: " : '') . 'the local source and destination must not overlap. '
                 . 'Unraid user shares and disk or pool paths can refer to the same files.';
         }
 
         // With a delete option on, the DESTINATION must be a specific sub-dir.
-        if (!empty($opts['delete']) || !empty($opts['deleteExcluded'])) {
+        if (!$snapshotOn && (!empty($opts['delete']) || !empty($opts['deleteExcluded']))) {
             $destIsRemote = $sides['dst'] === 'remote';
             $e = self::deleteDestError($transport, $destIsRemote, $destIsRemote ? $remote : $local);
             if ($e !== '') {
@@ -976,13 +978,9 @@ class Job
             foreach ($d['paths'] as $p) {
                 $out[] = ['scope' => $d['scope'], 'path' => $p, 'label' => $label];
             }
-            $snap = Config::normalizeSnapshot($other['snapshot'] ?? null);
+            $snap = self::snapshotRoot($other, $creds);
             if ($snap !== null) {
-                $out[] = [
-                    'scope' => self::remoteScope('SSH', trim((string) ($other['connectionId'] ?? '')), $creds),
-                    'path'  => $snap['root'],
-                    'label' => 'the snapshot root of ' . $label,
-                ];
+                $out[] = $snap + ['label' => 'the snapshot root of ' . $label];
             }
         }
         return $out;
@@ -990,7 +988,7 @@ class Job
 
     /**
      * Snapshot roots must not overlap each other, and no job may write into one,
-     * with or without --delete. Same scope (remote endpoint) only.
+     * with or without --delete. Same scope (local or remote endpoint) only.
      *
      * @param array<string,mixed>      $job
      * @param array<int,mixed>         $jobs  the whole job set ($job may be among them)
@@ -1010,13 +1008,13 @@ class Job
             $label  = 'job "' . (string) (($other['name'] ?? '') !== '' ? $other['name'] : ($other['id'] ?? '')) . '"';
             $theirs = self::snapshotRoot($other, $creds);
             if ($mine !== null && $theirs !== null && $mine['scope'] === $theirs['scope']
-                && (self::atOrInside($mine['path'], $theirs['path']) || self::pathContains($mine['path'], $theirs['path']))) {
+                && self::pathsOverlap($mine['path'], $theirs['path'], $mine['scope'] === 'local')) {
                 $errors[] = "Snapshot root '{$mine['path']}' must not be, contain, or lie inside the snapshot root of "
                     . "$label ('{$theirs['path']}').";
             }
             if ($theirs !== null && $myDest['scope'] === $theirs['scope']) {
                 foreach ($myDest['paths'] as $i => $p) {
-                    if (self::atOrInside(self::normalizePath($p), $theirs['path'])) {
+                    if (self::atOrInside(self::normalizePath($p), $theirs['path'], $theirs['scope'] === 'local')) {
                         $errors[] = 'Pair #' . ($i + 1) . ': the destination must not be or lie inside the snapshot root of '
                             . "$label ('{$theirs['path']}').";
                     }
@@ -1026,7 +1024,7 @@ class Job
                 $d = self::destinations($other, $creds);
                 if ($d['scope'] === $mine['scope']) {
                     foreach ($d['paths'] as $p) {
-                        if (self::atOrInside(self::normalizePath($p), $mine['path'])) {
+                        if (self::atOrInside(self::normalizePath($p), $mine['path'], $mine['scope'] === 'local')) {
                             $errors[] = "Snapshot root '{$mine['path']}' contains the destination of $label ('$p').";
                         }
                     }
@@ -1047,12 +1045,23 @@ class Job
     {
         $snap  = Config::normalizeSnapshot($job['snapshot'] ?? null);
         $root  = $snap !== null ? self::normalizePath($snap['root']) : '';
-        $scope = self::remoteScope('SSH', trim((string) ($job['connectionId'] ?? '')), $creds);
-        return $root === '' ? null : ['scope' => $scope, 'path' => $root];
+        if ($root === '') {
+            return null;
+        }
+        $scope = self::sides($job)['dst'] === 'local'
+            ? 'local'
+            : self::remoteScope('SSH', trim((string) ($job['connectionId'] ?? '')), $creds);
+        return ['scope' => $scope, 'path' => $root];
     }
 
-    private static function atOrInside(string $path, string $root): bool
+    private static function atOrInside(string $path, string $root, bool $matchShares = false): bool
     {
+        $mountPath = '~^/mnt/([^/]+)(/.+)$~sD';
+        if ($matchShares && preg_match($mountPath, $path, $left) && preg_match($mountPath, $root, $right)
+            && (self::userShareIncludes($left[1], $right[1]) || self::userShareIncludes($right[1], $left[1]))) {
+            $path = $left[2];
+            $root = $right[2];
+        }
         return $path === $root || self::pathContains($root, $path);
     }
 
@@ -1087,20 +1096,14 @@ class Job
         return $errors;
     }
 
-    private static function pathsOverlap(string $a, string $b): bool
+    private static function pathsOverlap(string $a, string $b, bool $matchShares = true): bool
     {
         $a = self::normalizePath($a);
         $b = self::normalizePath($b);
         if ($a === '' || $b === '') {
             return false;
         }
-        $mountPath = '~^/mnt/([^/]+)(/.+)$~sD';
-        if (preg_match($mountPath, $a, $left) && preg_match($mountPath, $b, $right)
-            && (self::userShareIncludes($left[1], $right[1]) || self::userShareIncludes($right[1], $left[1]))) {
-            $a = $left[2];
-            $b = $right[2];
-        }
-        return self::atOrInside($a, $b) || self::pathContains($a, $b);
+        return self::atOrInside($a, $b, $matchShares) || self::atOrInside($b, $a, $matchShares);
     }
 
     private static function userShareIncludes(string $view, string $mount): bool
@@ -1186,7 +1189,7 @@ class Job
             return [];
         }
         if ($local === '/boot' && self::isAllowedBootSource($job, $transport, '/boot/')) {
-            return ["$label '/boot': Use \"/boot/\" (with the trailing slash) so the copy lands in <sub>/ and the excludes match."];
+            return ["$label '/boot': " . self::BOOT_SOURCE_HINT];
         }
         return self::checkLocalPath($local, $label);
     }

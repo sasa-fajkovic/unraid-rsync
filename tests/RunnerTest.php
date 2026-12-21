@@ -1521,20 +1521,26 @@ final class RunnerTest extends TestCase
      * when the errors equal those of the same job with a known-good path there.
      */
     #[DataProvider('bootMatrixProvider')]
-    public function testBootIsOnlyEverAnSshPushSnapshotSource(string $transport, string $direction, bool $snap, string $side, string $path): void
+    public function testSnapshotBootIsOnlyAnSshSource(string $transport, string $direction, bool $snap, string $side, string $path): void
     {
         $remoteOk = ['SSH' => '/srv/backup/x', 'DAEMON' => 'mod/x', 'LOCAL' => '/mnt/user/dst'][$transport];
-        $build = static function (string $value) use ($transport, $direction, $snap, $side, $remoteOk): array {
+        $pullSnapshot = $snap && $transport !== 'LOCAL' && $direction === 'PULL';
+        $base = $pullSnapshot ? '/mnt/disk1/backup' : '/srv/backup';
+        $pair = [
+            'local' => $pullSnapshot ? '' : '/mnt/user/src/',
+            'remote' => $snap && !$pullSnapshot ? '' : $remoteOk,
+            'sub' => 'boot',
+        ];
+        $build = static function (string $value) use ($transport, $direction, $snap, $side, $pair, $base): array {
+            $pair[$side] = $value;
             $job = array_merge(Config::defaultJob(), [
                 'name' => 'boot', 'transport' => $transport, 'direction' => $direction, 'connectionId' => 'c-1',
-                'targetMarker' => '/srv/backup/.unraid-rsync-target', 'targetMarkerContent' => 'uuid-1',
+                'targetMarker' => "$base/.unraid-rsync-target", 'targetMarkerContent' => 'uuid-1',
                 'rsyncOptions' => Config::mergeRsyncOptions(['archive' => true, 'times' => true]),
-                'pairs' => [$side === 'local'
-                    ? ['local' => $value, 'remote' => $snap ? '' : $remoteOk, 'sub' => 'boot']
-                    : ['local' => '/mnt/user/src/', 'remote' => $value, 'sub' => 'boot']],
+                'pairs' => [$pair],
             ]);
             if ($snap) {
-                $job['snapshot'] = ['enabled' => true, 'root' => '/srv/backup/snapshots/boot'];
+                $job['snapshot'] = ['enabled' => true, 'root' => "$base/snapshots/boot"];
             }
             return $job;
         };
@@ -1543,13 +1549,15 @@ final class RunnerTest extends TestCase
             Runner::guardrailErrors($job, $job['pairs'][0], $transport, $job['rsyncOptions']),
             $snap ? Job::snapshotErrors($job, $job['rsyncOptions'], $transport, $direction) : []
         );
-        $good = $side === 'local' ? '/mnt/user/x' : ($snap ? '' : $remoteOk);
+        $good = $pair[$side];
 
         $savedOk = $saveTime($build($path)) === $saveTime($build($good));
         $runOk   = $runTime($build($path)) === $runTime($build($good));
 
         $isBoot = $path === '/boot/';
-        if ($side === 'local') {
+        if ($pullSnapshot) {
+            $expected = $side === 'remote' && $transport === 'SSH' && in_array($path, ['/boot/', '/bootx', '/mnt/user/x'], true);
+        } elseif ($side === 'local') {
             $expected = $path === '/mnt/user/x' || ($isBoot && $transport === 'SSH' && $direction === 'PUSH' && $snap);
         } elseif ($snap || $transport === 'DAEMON') {
             $expected = false;

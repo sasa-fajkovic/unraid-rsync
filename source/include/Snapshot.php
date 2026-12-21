@@ -28,7 +28,7 @@ class Snapshot
     const API = 1;
 
     /** sha256 of source/scripts/ur-snapshot.sh; SnapshotTest keeps the two in step. */
-    const HELPER_SHA256 = 'ac22a4cb8e12ef48f68072ba7f6d55eb9543ec0fdf22293a8d0cad2da1639628';
+    const HELPER_SHA256 = '6aadc2805615f043bef2611723981396c6279cde5cb00fb1d7efc8dbf6bda5f0';
 
     const HELPER_MAX_BYTES = 32768;
 
@@ -896,16 +896,7 @@ class Snapshot
         $userHost = $user . '@' . trim($host, '[]');
         $argv = array_merge($ssh, ['-o', 'LogLevel=ERROR', '--', $userHost, self::remoteCommand(self::helperScript(), $op, $args, $useSudo)]);
         $env  = Ssh::childEnv(is_array($sshPieces['sshEnv'] ?? null) ? $sshPieces['sshEnv'] : []);
-
-        if (self::$remoteRunner !== null) {
-            $r = (self::$remoteRunner)($argv, $env, $timeoutSec, $stopWhen);
-            return [
-                'exit'   => (int) ($r['exit'] ?? 255),
-                'stdout' => substr((string) ($r['stdout'] ?? ''), 0, self::STDOUT_MAX_BYTES),
-                'stderr' => substr((string) ($r['stderr'] ?? ''), 0, self::STDERR_MAX_BYTES),
-            ];
-        }
-        return self::defaultRemoteRun($argv, $env, $timeoutSec, $stopWhen);
+        return self::runHelper($argv, $env, $timeoutSec, $stopWhen);
     }
 
     /**
@@ -914,13 +905,21 @@ class Snapshot
      * @param (callable():bool)|null    $stopWhen
      * @return array{exit:int,stdout:string,stderr:string}
      */
-    private static function defaultRemoteRun(array $argv, ?array $env, int $timeoutSec, ?callable $stopWhen): array
+    public static function runHelper(array $argv, ?array $env, int $timeoutSec, ?callable $stopWhen): array
     {
+        if (self::$remoteRunner !== null) {
+            $r = (self::$remoteRunner)($argv, $env, $timeoutSec, $stopWhen);
+            return [
+                'exit'   => (int) ($r['exit'] ?? 255),
+                'stdout' => substr((string) ($r['stdout'] ?? ''), 0, self::STDOUT_MAX_BYTES),
+                'stderr' => substr((string) ($r['stderr'] ?? ''), 0, self::STDERR_MAX_BYTES),
+            ];
+        }
         $descriptors = [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         $pipes = [];
         $proc  = @proc_open($argv, $descriptors, $pipes, null, $env);
         if (!is_resource($proc)) {
-            return ['exit' => Ssh::SSH_EXIT_ERROR, 'stdout' => '', 'stderr' => "Failed to start ssh.\n"];
+            return ['exit' => Ssh::SSH_EXIT_ERROR, 'stdout' => '', 'stderr' => "Failed to start the snapshot helper.\n"];
         }
 
         $buf      = [1 => '', 2 => ''];

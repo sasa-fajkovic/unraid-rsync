@@ -2,10 +2,6 @@
 # ur-snapshot - the receiver-side helper of snapshot mode
 # (docs/design/snapshot-mode.md section 5).
 #
-# Never run on the Unraid host. Snapshot::helperScript() reads this file, checks
-# its sha256 against Snapshot::HELPER_SHA256, and sends the exact bytes over ssh
-# as one command string, every element escapeshellarg'd:
-#
 #   [sudo -n] sh -c '<this file>' ur-snapshot <op> <root> <marker> <markerContent> <jobId> [op args]
 #
 # probe takes no arguments. stdout is "ur-snapshot <API>", then "key value"

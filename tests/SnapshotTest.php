@@ -540,7 +540,7 @@ final class SnapshotTest extends TestCase
         $this->assertSame($path, Snapshot::helperPath());
         $this->assertSame(file_get_contents($path), Snapshot::helperScript());
         $this->assertLessThanOrEqual(Snapshot::HELPER_MAX_BYTES, filesize($path));
-        $this->assertSame('0644', substr(sprintf('%o', fileperms($path)), -4), 'the helper ships 0644; it is never executed locally');
+        $this->assertSame('0644', substr(sprintf('%o', fileperms($path)), -4), 'the helper ships 0644');
     }
 
     private function helperCopy(string $body): string

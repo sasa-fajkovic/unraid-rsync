@@ -18,6 +18,10 @@ final class SnapshotRunnerTest extends TestCase
     private const JOB    = 'j-snap';
     private const ROOT   = '/srv/backup/snapshots/snap';
     private const MARKER = '/srv/backup/.unraid-rsync-target';
+    private const LOCAL_ROOT = '/mnt/backup/snapshots/snap';
+    private const LOCAL_MARKER = '/mnt/backup/.unraid-rsync-target';
+    private const SOURCE_DIR = "drwxr-xr-x          4,096 2026/10/20 12:00:00 .\n";
+    private const SOURCE_FILE = "-rw-r--r--            512 2026/10/20 12:00:01 data\n";
     private const DAY    = 86400;
 
     /** 2026-10-21T03:00:00Z */
@@ -53,6 +57,8 @@ final class SnapshotRunnerTest extends TestCase
     /** df used grows by this much per transferred pair (KB). */
     private int $transferKB = 500;
     private int $readExit = 0;
+    private bool $pull = false;
+    private string $remoteListing = self::SOURCE_DIR . self::SOURCE_FILE;
     private string $markerContent = "uuid-1\n";
     /** @var (callable(string):void)|null called during each transfer with its sub */
     private $duringTransfer = null;
@@ -82,7 +88,12 @@ final class SnapshotRunnerTest extends TestCase
             'guard'  => 0,
         ];
         Snapshot::$nowProvider  = fn(): int => $this->clock;
-        Snapshot::$remoteRunner = fn(array $argv, ?array $env, int $timeout, ?callable $stop): array => $this->receiver($argv, $timeout, $stop);
+        Snapshot::$remoteRunner = function (array $argv, ?array $env, int $timeout, ?callable $stop): array {
+            if ($this->pull) {
+                $this->assertSame([], $env);
+            }
+            return $this->receiver($argv, $timeout, $stop);
+        };
         Rsync::$rsyncPathOverride = PHP_BINARY;
         Rsync::$runner = fn(array $argv, callable $out): int => $this->rsync($argv, $out);
         Runner::$pidProvider = fn(): int => 12345;
@@ -152,6 +163,41 @@ final class SnapshotRunnerTest extends TestCase
         return Snapshot::stamp(new DateTimeImmutable('@' . (($epoch ?: $this->clock) - $daysAgo * self::DAY)));
     }
 
+    private function savePullJob(): void
+    {
+        $this->pull = true;
+        $this->saveJob([
+            'direction' => 'PULL',
+            'targetMarker' => self::LOCAL_MARKER,
+            'pairs' => [
+                ['local' => '', 'remote' => '/srv/source/', 'sub' => 'a', 'seed' => true],
+                ['local' => '', 'remote' => '/srv/photos', 'sub' => 'b', 'seed' => true],
+            ],
+        ], ['root' => self::LOCAL_ROOT, 'keepDaily' => 2, 'keepWeekly' => 0, 'keepMonthly' => 0, 'pruneDryRun' => false]);
+        Runner::$scanDir = static fn() => false;
+        Rsync::$runner = function (array $argv, callable $out, ?array $env, ?int $timeout, ?callable $stop): int {
+            if (in_array('--max-size=4K', $argv, true)) {
+                $this->assertSame(self::LOCAL_MARKER, $argv[count($argv) - 2]);
+                $this->assertNotContains('-e', $argv);
+            }
+            if (in_array('--list-only', $argv, true)) {
+                $this->assertContains('--dirs', $argv);
+                $this->assertContains('--timeout=' . Runner::PROBE_TIMEOUT, $argv);
+                $this->assertContains('--rsync-path=/usr/bin/rsync', $argv);
+                $this->assertContains('-e', $argv);
+                $this->assertSame(2 * Runner::PROBE_TIMEOUT, $timeout);
+                $this->assertNotNull($stop);
+                $this->assertFalse($stop());
+                $this->trace[] = 'source:' . end($argv);
+                foreach (str_split($this->remoteListing, 7) as $chunk) {
+                    $out($chunk);
+                }
+                return $this->readExit;
+            }
+            return $this->rsync($argv, $out);
+        };
+    }
+
     /** A committed snapshot on the receiver. */
     private function seedSnapshot(string $name, array $subs = ['a', 'b'], ?array $meta = null, bool $keep = false): void
     {
@@ -209,17 +255,24 @@ final class SnapshotRunnerTest extends TestCase
      */
     private function receiver(array $argv, int $timeout, ?callable $stop): array
     {
-        $cmd = (string) end($argv);
-        $this->assertSame('backup@h.example', $argv[count($argv) - 2]);
-        $this->assertSame(['-o', 'LogLevel=ERROR', '--'], array_slice($argv, -5, 3));
-        $this->assertStringStartsWith("'sudo' '-n' 'sh' '-c' '#!/bin/sh", $cmd, 'useSudo from the connection');
-        $pos = strpos($cmd, "'ur-snapshot' ");
-        preg_match_all("/'((?:[^']|'\\\\'')*)'/", substr($cmd, (int) $pos), $m);
-        $words = array_map(fn($w) => str_replace("'\\''", "'", $w), $m[1]);
+        if ($this->pull) {
+            $this->assertSame(['/bin/sh', '-c', Snapshot::helperScript(), 'ur-snapshot'], array_slice($argv, 0, 4));
+            $words = array_slice($argv, 3);
+            $common = [self::LOCAL_ROOT, self::LOCAL_MARKER, 'uuid-1', self::JOB];
+        } else {
+            $cmd = (string) end($argv);
+            $this->assertSame('backup@h.example', $argv[count($argv) - 2]);
+            $this->assertSame(['-o', 'LogLevel=ERROR', '--'], array_slice($argv, -5, 3));
+            $this->assertStringStartsWith("'sudo' '-n' 'sh' '-c' '#!/bin/sh", $cmd, 'useSudo from the connection');
+            $pos = strpos($cmd, "'ur-snapshot' ");
+            preg_match_all("/'((?:[^']|'\\\\'')*)'/", substr($cmd, (int) $pos), $m);
+            $words = array_map(fn($w) => str_replace("'\\''", "'", $w), $m[1]);
+            $common = [self::ROOT, self::MARKER, 'uuid-1', self::JOB];
+        }
         $op    = $words[1];
         $args  = array_slice($words, 2);
         if ($op !== 'probe') {
-            $this->assertSame([self::ROOT, self::MARKER, 'uuid-1', self::JOB], array_slice($args, 0, 4));
+            $this->assertSame($common, array_slice($args, 0, 4));
             $args = array_slice($args, 4);
         }
         $this->trace[] = 'helper:' . $op . ($op === 'delete' || $op === 'pin' ? ':' . $args[0] : '');
@@ -313,7 +366,8 @@ final class SnapshotRunnerTest extends TestCase
         }
         $this->transfers[] = $argv;
         $dest = (string) end($argv);
-        $this->assertSame(1, preg_match('#^backup@h\.example:' . preg_quote(self::ROOT, '#') . '/([^/]+)\.inprogress/([^/]+)/$#', $dest, $m), $dest);
+        $target = $this->pull ? self::LOCAL_ROOT : 'backup@h.example:' . self::ROOT;
+        $this->assertSame(1, preg_match('#^' . preg_quote($target, '#') . '/([^/]+)\.inprogress/([^/]+)/$#', $dest, $m), $dest);
         [, $stamp, $sub] = $m;
         $this->trace[] = "rsync:$sub";
         if ($this->duringTransfer !== null) {
@@ -402,6 +456,127 @@ final class SnapshotRunnerTest extends TestCase
         $this->assertStringContainsString('--delete is forced off in snapshot mode.', $log);
         $this->assertStringContainsString("Prune plan: KEEP $stamp (daily, newest, latest, current).", $log);
         $this->assertStringContainsString('Prune plan: DELETE ' . $this->stamp(3) . '.', $log);
+    }
+
+    public function testPullReadsOnlyTheSourcesOverSshAndCommitsAndPrunesLocally(): void
+    {
+        $this->savePullJob();
+        $this->seedSnapshot($this->stamp(2));
+        $this->seedSnapshot($this->stamp(1), ['a']);
+        $res = $this->runJob();
+
+        $this->assertSame(Rsync::STATE_SUCCESS, $res['state'], $this->log($res));
+        $this->assertSame([
+            'marker', 'helper:probe', 'helper:check', 'helper:list',
+            'source:backup@h.example:/srv/source/', 'source:backup@h.example:/srv/photos/',
+            'hook:PRE', 'helper:mkstamp', 'rsync:a', 'rsync:b', 'helper:check', 'helper:commit', 'hook:POST',
+            'helper:list', 'helper:delete:' . $this->stamp(2),
+        ], $this->trace);
+        $this->assertSame([$this->stamp(1), $this->stamp()], $this->names());
+        $this->assertSame($this->stamp(), $this->rx['latest']);
+        $this->assertTrue($this->lastHistory()['committed']);
+        $this->assertSame(1, $this->lastHistory()['pruned']);
+        $dest = self::LOCAL_ROOT . '/' . $this->stamp() . '.inprogress';
+        [$first, $second] = $this->transfers;
+        $this->assertSame(['--', 'backup@h.example:/srv/source/', "$dest/a/"], array_slice($first, -3));
+        $this->assertSame(['--', 'backup@h.example:/srv/photos', "$dest/b/"], array_slice($second, -3));
+        $this->assertContains('--link-dest=' . self::LOCAL_ROOT . '/' . $this->stamp(1) . '/a', $first);
+        $this->assertSame([], array_filter($second, static fn($t) => str_starts_with($t, '--link-dest=')));
+        $this->assertNotContains('--delete', $first);
+    }
+
+    public function testPullDryRunLeavesTheLocalSnapshotStoreUntouched(): void
+    {
+        $this->savePullJob();
+        $before = $this->rx;
+        $res = $this->runJob(true);
+        $this->assertSame(Rsync::STATE_SUCCESS, $res['state'], $this->log($res));
+        $this->assertSame(['helper:probe', 'helper:check', 'helper:list'], $this->helperCalls());
+        $this->assertSame($before, $this->rx);
+        $this->assertContains('--dry-run', $this->transfers[0]);
+    }
+
+    public function testPullFailureKeepsThePreviousSnapshotsAndTheUnfinishedCopy(): void
+    {
+        $this->savePullJob();
+        $this->seedSnapshot($this->stamp(2));
+        $this->seedSnapshot($this->stamp(1));
+        $this->pairExit['b'] = 23;
+        $res = $this->runJob();
+        $this->assertSame('snapshot-not-committed', $res['reason'] ?? '', $this->log($res));
+        $this->assertSame([$this->stamp(2), $this->stamp(1), $this->stamp() . '.inprogress'], $this->names());
+        $this->assertSame($this->stamp(1), $this->rx['latest']);
+        $this->assertFalse($this->lastHistory()['committed']);
+        $this->assertSame('not-committed', $this->hookEnv['POST']['UR_SNAPSHOT_STATUS']);
+    }
+
+    public static function pullProbeFailures(): array
+    {
+        return [
+            'empty directory' => [0, self::SOURCE_DIR, 'the remote source /srv/source/ is empty'],
+            'plain file' => [0, self::SOURCE_FILE, 'could not verify that the remote source /srv/source/ is a directory'],
+            'unrecognised output' => [0, "banner\n", 'could not verify'],
+            'unreadable directory' => [23, "Permission denied\n", 'could not list the remote source /srv/source/ (rsync exit 23)'],
+            'timeout after data' => [35, self::SOURCE_DIR . self::SOURCE_FILE, 'rsync exit 35'],
+        ];
+    }
+
+    #[DataProvider('pullProbeFailures')]
+    public function testPullRequiresANonemptyRemoteDirectoryBeforeCleanupOrPreHook(int $exit, string $listing, string $message): void
+    {
+        $this->savePullJob();
+        $this->remoteListing = $listing;
+        $this->readExit = $exit;
+        $this->rx['dirs'][$this->stamp(2) . '.deleting'] = ['keep' => false, 'meta' => null, 'subs' => []];
+        $res = $this->runJob();
+        $this->assertSame('snapshot-preflight', $res['reason'] ?? '', $this->log($res));
+        $this->assertStringContainsString($message, $this->log($res));
+        $this->assertSame(['helper:probe', 'helper:check', 'helper:list'], $this->helperCalls());
+        $this->assertNotContains('hook:PRE', $this->trace);
+        $this->assertContains('hook:POST', $this->trace);
+        $this->assertSame([], $this->transfers);
+    }
+
+    public function testPullAbortDuringSourceListingStopsBeforeTheNextPair(): void
+    {
+        $this->savePullJob();
+        $orig = Rsync::$runner;
+        Rsync::$runner = function (array $argv, callable $out, ?array $env, ?int $timeout, ?callable $stop) use ($orig): int {
+            $exit = $orig($argv, $out, $env, $timeout, $stop);
+            if (in_array('--list-only', $argv, true)) {
+                RunState::requestAbort(self::JOB);
+                $this->assertTrue($stop());
+                return 143;
+            }
+            return $exit;
+        };
+        $res = $this->runJob();
+        $this->assertSame(Rsync::STATE_ABORTED, $res['state'], $this->log($res));
+        $this->assertNotContains('source:backup@h.example:/srv/photos/', $this->trace);
+        $this->assertNotContains('hook:PRE', $this->trace);
+        $this->assertContains('hook:POST', $this->trace);
+        $this->assertSame([], $this->transfers);
+    }
+
+    public function testPullRefusesAnUnmountedSnapshotRootBeforeRunningTheHelper(): void
+    {
+        $this->savePullJob();
+        Util::$devIdOf = static fn(string $p): int => 1;
+        $res = $this->runJob();
+        $this->assertSame(Rsync::STATE_FAILED, $res['state']);
+        $this->assertStringContainsString('RAM root filesystem', $this->log($res));
+        $this->assertSame([], $this->helperCalls());
+        $this->assertSame([], $this->transfers);
+    }
+
+    public function testPullRechecksTheLocalMountAfterThePreHook(): void
+    {
+        $this->savePullJob();
+        Util::$devIdOf = fn(string $p): int => $p === self::LOCAL_ROOT && !isset($this->hookEnv['PRE']) ? 2 : 1;
+        $res = $this->runJob();
+        $this->assertSame('dest-not-mounted', $res['reason'] ?? '', $this->log($res));
+        $this->assertNotContains('helper:mkstamp', $this->trace);
+        $this->assertSame([], $this->transfers);
     }
 
     public function testGrowthIsRecordedWhenNothingWasCleanedUp(): void

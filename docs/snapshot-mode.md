@@ -1,7 +1,7 @@
 # Snapshot mode: user guide
 
-Snapshot mode turns an SSH push job into a versioned backup: every run writes a
-new dated copy on the receiver instead of updating one mirror. This guide
+Snapshot mode turns an SSH Push or Pull job into a versioned backup. Each run
+writes a dated copy on the receiver. This guide
 explains how to set it up, what a run does, and what to do when it stops.
 
 All paths, hosts and ids below are examples (`/mnt/backup/…`,
@@ -13,6 +13,7 @@ Contents:
 - [Requirements](#requirements)
 - [Layout on the receiver](#layout-on-the-receiver)
 - [Setup, step by step](#setup-step-by-step)
+- [Switching from Push to Pull](#switching-from-push-to-pull)
 - [How a run works](#how-a-run-works)
 - [When a snapshot counts](#when-a-snapshot-counts)
 - [Options](#options)
@@ -44,21 +45,27 @@ deleted by a retention policy.
 | History | none: yesterday's version of a file is gone once a run overwrites it | every kept snapshot is a full point-in-time tree |
 | A file deleted or encrypted on the source | is deleted or overwritten on the destination by the next run (with `--delete`, or when the file is rewritten) | older snapshots keep the old version; a run that looks wrong puts deletions on hold |
 | Space | the size of the source | the first snapshot is a full copy; each later one costs only the changed files |
-| Transports | SSH, rsync daemon, Local; Push or Pull | SSH and Push only |
+| Transports | SSH, rsync daemon, Local | SSH Push or Pull |
 | Receiver | anything rsync can write to | GNU userland, root access, a target marker, a root you create |
 
 ## Requirements
 
-- **SSH transport, Push direction.** rsync daemon, Local and Pull jobs cannot use
-  snapshot mode. This is checked when you save and again at every run, because
-  the connection can change after the job was saved.
+- **SSH transport.** Run **Pull** on the backup Unraid server or **Push** on
+  the source Unraid server. In both directions the receiver is the machine
+  that stores the backups.
 - A receiver with **GNU coreutils and util-linux** (a normal Linux distribution;
   BusyBox, BSD and macOS receivers are not supported). Before every run the
   plugin self-tests what it needs on the receiver: `mkdir`, `mv -T`, symlink
   swap, `readlink -f`, `stat -c`, `df -Pk`, `sync -f`, `base64`, `sort`,
   `tail`, `nice`, `mktemp -d` and `rm --one-file-system`. `ionice` and
   `timedatectl` are used when present.
-- **Root on the receiver**: either the connection logs in as `root`, or its user
+- **Pull.** The plugin runs as root locally on the backup server. Give the
+  SSH login on the source permission to list directories and read the files
+  you back up. It can be restricted to read-only rsync. The receiver's sudo
+  setting has no effect. Use a mounted filesystem under `/mnt` that supports
+  hard links. Prefer a single disk or pool path so all snapshots stay on the
+  same filesystem. Use the same path for the marker and root throughout setup.
+- **Push.** The connection logs in as `root`, or its user
   has **passwordless sudo for `sh`** (which is full root) and the connection has
   **Use sudo on the receiver** on. The transfer itself must also read the
   snapshot root as root: with a non-root login, point the job's **Remote rsync
@@ -107,9 +114,7 @@ Other names you may see:
 
 ## Setup, step by step
 
-The paths below are examples; use your own. The job id is in the first line of
-every run log of the job (`Run started for job "Appdata" (j-appdata)`) and in
-`/boot/config/plugins/unraid.rsync/config.json`.
+Use your own paths and job ID in the commands below.
 
 1. **On the receiver, as root, create the target marker** (skip if the job
    already has one) and note its content:
@@ -119,20 +124,10 @@ every run log of the job (`Run started for job "Appdata" (j-appdata)`) and in
    cat /mnt/backup/.unraid-rsync-target
    ```
 
-2. **Create the snapshot root (0700) and its sentinel** holding the job id. The
-   plugin never creates either, so a missing drive can never be mistaken for an
-   empty one:
+2. **For Pull**, create a connection on the backup server to the source.
+   Keep the private key on the backup server. Skip the sudo setup below.
 
-   ```sh
-   mkdir -p /mnt/backup/snapshots
-   mkdir -m 0700 /mnt/backup/snapshots/appdata
-   printf '%s\n' j-appdata > /mnt/backup/snapshots/appdata/.ur-snapshot-root
-   ```
-
-   The root must be on the same filesystem as the marker, and not on the
-   receiver's system disk.
-
-3. **Non-root login only.** Give the user passwordless sudo for `sh` and for
+   **For Push with a non-root login**, give the user passwordless sudo for `sh` and for
    rsync through a wrapper, then set the job's **Remote rsync path** to
    `/usr/local/bin/rsync-sudo` and tick **Use sudo on the receiver** on the
    connection (Connections tab):
@@ -146,11 +141,19 @@ every run log of the job (`Run started for job "Appdata" (j-appdata)`) and in
 
    Check the paths of `sh` and `rsync` on your receiver (`command -v sh rsync`).
 
-4. **In the job** (Jobs tab): Transport **SSH**, Direction **Push**, the target
-   marker path and its content, then turn **Snapshot mode** on and fill in the
-   **snapshot root** and the retention. In each pair the right box becomes a
-   **sub-directory name** (`appdata`, `docs`, ...). Tick **seed** on every pair
-   for the first snapshot. Apply.
+3. In **Jobs**, choose **SSH**, the connection and **Pull** or **Push**.
+   Enter the marker path and its content. Turn **Snapshot mode** on and fill in
+   the **snapshot root** and retention. In each pair, the destination becomes a
+   **sub-directory name**. For a first full copy tick **seed**. Choose
+   **Manual only** during setup and click **Apply**. Reopen the job and
+   copy the job ID shown under **Snapshot root**.
+
+   | Direction | Left box (local) | Right box (remote) |
+   | --- | --- | --- |
+   | Pull | `docs` | `/mnt/user/docs/` |
+   | Push | `/mnt/user/docs/` | `docs` |
+
+   Both examples store the contents under `<root>/<stamp>/docs/`.
 
    The form fields and their defaults:
 
@@ -167,11 +170,26 @@ every run log of the job (`Run started for job "Appdata" (j-appdata)`) and in
 
    Daily + weekly + monthly must be at least 1.
 
+4. **On the receiver, create the snapshot root (0700) and its sentinel**.
+   Replace `j-appdata` with the job ID from the previous step. The
+   plugin never creates either, so a missing drive can never be mistaken for an
+   empty one:
+
+   ```sh
+   mkdir -p /mnt/backup/snapshots
+   mkdir -m 0700 /mnt/backup/snapshots/appdata
+   printf '%s\n' j-appdata > /mnt/backup/snapshots/appdata/.ur-snapshot-root
+   ```
+
+   The root must be on the same filesystem as the marker, and not on the
+   receiver's system disk.
+
 5. **Dry-run, then Run.** A dry run checks everything on the receiver and lists
    what would be copied, and creates nothing. The first real run is a full copy;
    every later run links unchanged files to the previous snapshot. Once a pair
    is in a snapshot its **seed** flag has no effect (the log says so) and can be
-   cleared. A pair added later needs **seed** for its first run.
+   cleared. A pair added later needs **seed** for its first run. Once you
+   have verified the backup, choose the schedule you want and click **Apply**.
 
 6. **Pruning starts as a dry run.** With **Prune dry run** on (the default) every
    run logs its plan (`Prune plan: KEEP …` / `Prune plan: DELETE …`) and deletes
@@ -181,6 +199,24 @@ every run log of the job (`Run started for job "Appdata" (j-appdata)`) and in
    cleanup of leftovers: unfinished `<stamp>.inprogress` copies (all but a
    newest one that is newer than the last committed snapshot) and `.deleting`
    directories are still removed by every real run (unless `.ur-hold` exists).
+
+## Switching from Push to Pull
+
+1. Stop scheduling the Push job and wait for any active run to finish.
+   Only one server should manage a snapshot root. Remove the old source's
+   write access to the backup server, including any keys or network shares.
+2. Set up Pull on the backup server. The SSH connection now points to the
+   source. Set the marker and snapshot root to the paths on the backup
+   server. Keep the same pair sub-directory names, source trailing slashes,
+   filters and retention. Review hooks because they will run on this server.
+3. To continue an existing tree, the Pull job ID must match the first line
+   of `.ur-snapshot-root`. A new job can have a different ID. Verify ownership
+   of the tree and retire the old writer before changing the sentinel. If in
+   doubt, create a separate root and seed a new backup.
+4. Leave **seed** off for existing pairs and **Prune dry run** on. Run a
+   **Dry-run** and check the log for the expected previous snapshot. Check
+   the first real copy and prune plan before enabling deletions. The existing
+   snapshots stay on disk. Job history stays on the server that ran each job.
 
 ## How a run works
 
@@ -215,11 +251,11 @@ flowchart TD
 2. **Plugin-side checks**, for every pair before anything is copied: the path
    guardrails, the snapshot settings (transport, root, marker, retention, sub
    names) and the [options](#options). A refused option fails the run with
-   `snapshot-preflight`, any other rule with `guardrail`. Then the target marker
-   is fetched over SSH and compared; a missing or wrong marker fails with
+   `snapshot-preflight`, any other rule with `guardrail`. The plugin checks the
+   marker locally for Pull and over SSH for Push. A missing or wrong marker fails with
    `dest-not-mounted`.
 3. **Receiver checks** through the plugin's helper script, run as root on the
-   receiver over the job's SSH connection:
+   receiver locally for Pull or over SSH for Push:
    - the helper file is verified first (a regular file, starts with `#!/bin/sh`,
      at most 32 KiB, sha256 as shipped); a modified helper fails the run;
    - `probe`: running as root (uid 0), the tool self-test, the receiver's clock.
@@ -234,8 +270,9 @@ flowchart TD
      filesystem or 10 GiB free, whichever is larger;
    - the new stamp must sort after every stamp-shaped name in the root, or the
      run fails with `snapshot-clock`.
-4. **Host checks.** The transfer's own SSH login (with the job's Remote rsync
-   path) must be able to list the root. Every pair's source must exist, be a
+4. **Host checks.** For Pull, the transfer's SSH login must be able to list
+   each remote source via rsync. For Push, it must be able to list the
+   snapshot root. Every pair's source must exist, be a
    directory and not be empty. Every pair needs a **link basis**,
    `<previous snapshot>/<sub>`, or its **seed** flag. The log ends this part with
    `Snapshot root checked: previous snapshot <stamp>`, plus
@@ -559,7 +596,9 @@ commit (dry runs and aborts are skipped), the notification says
 
 ## Hooks
 
-Pre- and post-run hooks of a snapshot job get two extra environment variables
+Hooks run on the server running the job. A Pull hook runs on the backup server,
+so any application shutdown or database dump on the source needs separate
+coordination. Pre- and post-run hooks get two extra environment variables
 next to the usual `UR_JOB_ID`, `UR_JOB_NAME`, `UR_DRY_RUN`, `UR_TRIGGER`,
 `UR_JOB_STATUS` and `UR_EXIT_CODE`:
 
@@ -867,13 +906,13 @@ no new migration is needed.
 
 ## Backing up the flash drive (/boot)
 
-A snapshot job may use `/boot` as a pair's source; no other job can. It must be
-exactly `/boot/`, with the trailing slash, never a folder inside it, in an SSH
-Push job with snapshot mode on. `/boot` without the slash is refused: rsync would
+A snapshot job can back up the source server's flash drive. Use exactly
+`/boot/` on the local side for Push or on the remote side for Pull. The
+trailing slash is required and subdirectories are refused. Otherwise rsync could
 copy into `boot/boot/`, where the excludes below would silently stop matching.
 This server's `/boot` can never be a destination.
 
-- **Use a dedicated job**: one pair, local `/boot/` → sub `boot`, with its own
+- **Use a dedicated job** with one pair, `/boot/` → sub `boot`, with its own
   snapshot root (for example `/mnt/backup/snapshots/flash`).
 - **Options**: plain archive (`-a`) with **times** on; no `--modify-window`.
 - **Excludes** (Filters, in this order):
@@ -897,15 +936,22 @@ This server's `/boot` can never be a destination.
 A snapshot holds whatever the job copies. Snapshots of `/boot` (see above) hold
 the license key, password hashes, SSH keys and this plugin's
 `credentials.json`: keep the root 0700 root, and never copy it offsite
-unencrypted. **Use sudo on the receiver** means the Unraid host can run any
-command as root there; snapshot mode needs that, and protects nothing against a
-compromised Unraid host.
+unencrypted.
+
+**Pull** keeps the backup server's login credentials off the source. This
+separation depends on removing other ways for the source to write to the
+backup store. A compromised source can still supply damaged or encrypted data,
+and normal retention can eventually age out good copies. Keep an independent
+offline or immutable copy for recovery.
+
+**Push** with **Use sudo on the receiver** lets the source run any command
+as root on the receiver. Protect that login as carefully as a root key.
 
 The helper script that runs on the receiver ships with the plugin. Before every
-run the plugin checks its sha256 against the value built into the plugin and
-sends exactly those bytes; every argument is shell-quoted. Only the snapshot
-helper uses **Use sudo on the receiver**; transfers and mirror jobs are not
-affected by it.
+run the plugin checks its sha256 against the value built into the plugin.
+For Pull it runs those bytes locally. For Push it sends the same script over
+SSH with shell-quoted arguments. Only the Push snapshot helper uses **Use
+sudo on the receiver**.
 
 ## Turning snapshot mode off
 
@@ -915,9 +961,12 @@ affected by it.
   them.
 - **The settings are dropped.** The job stores the snapshot block only while it
   is on, so the root, the retention and each pair's sub name and seed flag are
-  gone after you apply. The pairs need absolute remote paths again.
+  gone after you apply. Supply an explicit destination path for each mirror
+  pair (local for Pull, remote for Push).
 - **Protection for a mirror over the old root.** While a job has snapshot mode
-  on, no other job on the same host and port may write into its root, and a
+  on, other jobs managed by this plugin cannot write into its root. This
+  covers local destinations across connections for Pull, and the same remote
+  host and port for Push. A
   `--delete` mirror may not be, contain or lie inside it (checked when you save
   and at run time). Once snapshot mode is off that rule no longer covers the
   root. One run-time check remains on any connection: a `--delete` mirror
@@ -926,11 +975,12 @@ affected by it.
   (SSH and rsync daemon destinations are listed before the pre-run hook, local
   ones after it). Do not point a mirror job at the old root or its parent.
 - **Schema 3 and downgrading the plugin.** `config.json` carries schema version
-  3 while at least one job has snapshot mode on, and 2 otherwise. An older plugin
-  release cannot read schema 3: it refuses the configuration and runs nothing,
-  so it can never run a snapshot job as a mirror. To downgrade, turn snapshot
-  mode off on every job first, then install the older release. Reinstalling the
-  current release brings everything back.
+  3 while at least one job has snapshot mode on, and 2 otherwise. Push-only
+  snapshot releases can read schema 3 but refuse Pull snapshot jobs. Back up
+  your configuration and remove those jobs before downgrading. Releases
+  predating snapshot support refuse the whole schema 3 file. To return to
+  those versions, first remove all snapshot jobs or convert them to mirrors
+  with separate destinations.
 
 To go back to a mirror **with** the data of the latest snapshot in place, use
 the [rollback script](#migrating-an-existing-mirror).

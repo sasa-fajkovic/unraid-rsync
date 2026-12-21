@@ -2944,6 +2944,19 @@ function ur_action_preview_options(): void
     sendResponse(['ok' => true, 'tokens' => array_values($tokens), 'display' => PageHelpers::previewTokens($tokens)], 200);
 }
 
+function ur_action_preview_schedule(): void
+{
+    $schedule = is_string($_POST['schedule'] ?? null) ? $_POST['schedule'] : '';
+    $valid = Job::isValidCron($schedule);
+    $now = time();
+    sendResponse([
+        'ok'      => true,
+        'valid'   => $valid,
+        'now'     => $now,
+        'nextRun' => $valid ? Cron::nextRun($schedule, $now) : null,
+    ], 200);
+}
+
 /**
  * Front-controller dispatch. Skipped when included by the test harness
  * (UR_HANDLER_TESTING defined), which calls the individual functions directly.
@@ -3028,6 +3041,7 @@ function ur_dispatch(): void
             // though it is read-only: it only maps a submitted options block to its
             // flag tokens and writes nothing.
         case 'previewOptions':
+        case 'previewSchedule':
         case 'saveCredentials':
         case 'generateKey':
         case 'importKey':
@@ -3053,6 +3067,7 @@ function ur_dispatch(): void
             ur_release_session_lock();
             switch ($action) {
                 case 'previewOptions':    ur_action_preview_options();     return;
+                case 'previewSchedule':   ur_action_preview_schedule();    return;
                 case 'saveCredentials':   ur_action_save_credentials();   return;
                 case 'generateKey':       ur_action_generate_key();       return;
                 case 'importKey':         ur_action_import_key();          return;

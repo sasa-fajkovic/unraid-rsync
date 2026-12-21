@@ -2,6 +2,13 @@
 
 Design spec for contributors; the user guide is [docs/snapshot-mode.md](../snapshot-mode.md).
 
+**After v1.** SSH Pull now uses the same snapshot layout, retention and schema 3
+as Push. For Pull the job runs on the backup server, the remote path is the
+source, and the local destination comes from the root, stamp and pair sub.
+The plugin checks each source with a bounded rsync listing. The marker, helper
+and pruning stay on the backup server. See the [current requirements](../snapshot-mode.md#requirements)
+for the differences from the original Push design below.
+
 Status: design for the `feat/snapshot-mode` branch (PRs E–J). This file is the branch's first commit.
 Audience: whoever implements PRs E–J, and the maintainer reviewing them.
 Baseline: `main` at 868bc17 (Phase 2 PRs #177–#180 merged). Function names below were checked against that commit.
@@ -255,8 +262,10 @@ Two new lists sit beside the existing reason rules. An alert reason always wins.
 ### 5.1 Invocation
 
 - The script is POSIX `sh` (`#!/bin/sh`), `set -eu`, `LC_ALL=C`, and a fixed `PATH`.
-- It ships 0644 in `source/scripts/`. It is never executed locally.
-- PHP reads the file and runs it on the receiver:
+- It ships 0644 in `source/scripts/`. PHP verifies the script bytes before use.
+- For Pull, PHP passes `['/bin/sh', '-c', $script, 'ur-snapshot', $op, ...$args]`
+  directly to the local process with an empty environment. The script sets its own path.
+- For Push, PHP runs it on the remote receiver:
   `ssh <Ssh::materialize sshArgv> -o LogLevel=ERROR -- user@host '<cmd>'`
   where `<cmd>` is one string built by `escapeshellarg` on each element of
   `['sudo','-n','sh','-c',$script,'ur-snapshot',$op, ...$args]` (without the `sudo -n` part when `useSudo` is false), joined with spaces.

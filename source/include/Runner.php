@@ -682,11 +682,12 @@ class Runner
                 $extraTokens = [];
                 if ($sn !== null) {
                     $sub         = trim((string) ($pair['sub'] ?? ''));
-                    $resolved    = ['src' => trim((string) ($pair['local'] ?? '')), 'dest' => "$userHost:{$sn['root']}/$stamp.inprogress/$sub/"];
+                    $sides       = Job::sides($job, $transport);
+                    $pair[$sides['src']] = trim((string) ($pair[$sides['src']] ?? ''));
+                    $pair[$sides['dst']] = "{$sn['root']}/$stamp.inprogress/$sub/";
                     $extraTokens = self::snapshotLinkDests($sn, $i, $sub);
-                } else {
-                    $resolved = self::resolvePair($job, $pair, $transport, $userHost);
                 }
+                $resolved = self::resolvePair($job, $pair, $transport, $userHost);
 
                 Logger::event($runLog, $jobId, sprintf(
                     'Pair #%d: %s -> %s',
@@ -1627,7 +1628,8 @@ class Runner
         clearstatcache();
         $remoteHost = in_array($transport, ['SSH', 'DAEMON'], true);
         $pull       = Job::sides($job, $transport)['dst'] === 'local';
-        $deleteOn   = Config::normalizeSnapshot($job['snapshot'] ?? null) === null
+        $snapshot   = Config::normalizeSnapshot($job['snapshot'] ?? null);
+        $deleteOn   = $snapshot === null
             && (!empty($opts['delete']) || !empty($opts['deleteExcluded']));
         $list       = self::$localLister
             ?? static fn(string $p): array|false|null => (file_exists($p) || is_link($p)) ? @scandir($p) : null;
@@ -1635,7 +1637,7 @@ class Runner
 
         foreach ($pairs as $i => $pair) {
             $n     = (int) $i + 1;
-            $local = trim((string) (is_array($pair) ? ($pair['local'] ?? '') : ''));
+            $local = $pull && $snapshot !== null ? $snapshot['root'] : trim((string) (is_array($pair) ? ($pair['local'] ?? '') : ''));
             $src   = $pull ? '' : $local;
             $dest  = $remoteHost ? ($pull ? $local : '') : trim((string) (is_array($pair) ? ($pair['remote'] ?? '') : ''));
 
@@ -1883,6 +1885,7 @@ class Runner
             'snap'      => $snap,
             'stamp'     => $stamp,
             'root'      => $root,
+            'pull'      => Job::sides($job, 'SSH')['dst'] === 'local',
             'args'      => [$root, trim((string) ($job['targetMarker'] ?? '')), trim((string) ($job['targetMarkerContent'] ?? '')), $jobId],
             'mat'       => $mat,
             'userHost'  => $userHost,
@@ -1916,7 +1919,21 @@ class Runner
     {
         try {
             $args = $op === 'probe' ? [] : array_merge($sn['args'], $extra);
-            $r    = Snapshot::runRemote($sn['mat'], $sn['userHost'], $op, $args, $sn['useSudo'], $timeoutSec, $stopWhen);
+            if ($sn['pull']) {
+                clearstatcache(true);
+                if (Util::isOnRootFs($sn['root'])) {
+                    Logger::event($runLog, $jobId, "Snapshot root {$sn['root']} is on the RAM root filesystem, not on a mounted drive.");
+                    return null;
+                }
+                $error = Snapshot::helperArgsError($op, $args);
+                if ($error !== null) {
+                    throw new InvalidArgumentException($error);
+                }
+                $argv = ['/bin/sh', '-c', Snapshot::helperScript(), 'ur-snapshot', $op, ...$args];
+                $r = Snapshot::runHelper($argv, [], $timeoutSec, $stopWhen);
+            } else {
+                $r = Snapshot::runRemote($sn['mat'], $sn['userHost'], $op, $args, $sn['useSudo'], $timeoutSec, $stopWhen);
+            }
         } catch (Throwable $e) {
             Logger::event($runLog, $jobId, "Snapshot helper $op could not be started: " . $e->getMessage());
             return null;
@@ -1993,21 +2010,27 @@ class Runner
             return 'snapshot-clock';
         }
 
-        // The transfer runs as the SSH login (plus --rsync-path), not as the
-        // helper's root: a non-root login without a root wrapper cannot read
-        // the 0700 root and would fail mid-run instead.
-        $head = '';
-        $exit = Rsync::run(
-            Rsync::auxArgv(['--list-only', '--dirs', '--timeout=' . self::PROBE_TIMEOUT], $opts, $sshPieces, [$sn['userHost'] . ':' . $sn['root'] . '/']),
-            static function (string $chunk) use (&$head): void {
-                $head = substr($head . $chunk, 0, 4096);
-            },
-            Ssh::childEnv(is_array($sshPieces) ? (array) ($sshPieces['sshEnv'] ?? []) : [])
-        );
-        if ($exit !== 0) {
-            Logger::event($runLog, $jobId, "The transfer's SSH login cannot read the snapshot root {$sn['root']} (rsync exit $exit); "
-                . 'a non-root login needs a --rsync-path that runs rsync as root.' . ($head !== '' ? ' ' . Util::firstLine($head) : ''));
-            return 'snapshot-preflight';
+        $listRemote = static function (string $path) use ($sn, $opts, $sshPieces, $jobId): array {
+            $head = '';
+            $remote = $sn['userHost'] . ':' . rtrim($path, '/') . '/';
+            $exit = Rsync::run(
+                Rsync::auxArgv(['--list-only', '--dirs', '--timeout=' . self::PROBE_TIMEOUT], $opts, $sshPieces, [$remote]),
+                static function (string $chunk) use (&$head): void {
+                    $head = substr($head . $chunk, 0, 4096);
+                },
+                Ssh::childEnv(is_array($sshPieces) ? (array) ($sshPieces['sshEnv'] ?? []) : []),
+                $sn['pull'] ? 2 * self::PROBE_TIMEOUT : null,
+                $sn['pull'] ? static fn(): bool => RunState::abortRequested($jobId) : null
+            );
+            return [$exit, $head];
+        };
+        if (!$sn['pull']) {
+            [$exit, $head] = $listRemote($sn['root']);
+            if ($exit !== 0) {
+                Logger::event($runLog, $jobId, "The transfer's SSH login cannot read the snapshot root {$sn['root']} (rsync exit $exit); "
+                    . 'a non-root login needs a --rsync-path that runs rsync as root.' . ($head !== '' ? ' ' . Util::firstLine($head) : ''));
+                return 'snapshot-preflight';
+            }
         }
 
         $complete = [];
@@ -2035,15 +2058,26 @@ class Runner
         $pairs  = (isset($job['pairs']) && is_array($job['pairs'])) ? $job['pairs'] : [];
         foreach ($pairs as $i => $pair) {
             $n     = (int) $i + 1;
-            $local = trim((string) ($pair['local'] ?? ''));
+            $source = trim((string) ($pair[$sn['pull'] ? 'remote' : 'local'] ?? ''));
             $sub   = trim((string) ($pair['sub'] ?? ''));
             // Before the pre-hook, so a source the pre-hook fills cannot be
             // emptied by the post-hook without this run noticing.
-            $entries = self::$scanDir !== null ? (self::$scanDir)($local) : @scandir($local);
-            if (!is_array($entries)) {
-                $errors[] = "Pair #$n: the source $local does not exist or is not a directory.";
-            } elseif (array_diff($entries, ['.', '..']) === []) {
-                $errors[] = "Pair #$n: the source $local is empty; refusing to take an empty snapshot of it.";
+            if ($sn['pull']) {
+                if (RunState::abortRequested($jobId)) {
+                    return 'aborted';
+                }
+                [$exit, $head] = $listRemote($source);
+                $error = self::snapshotRemoteSourceError($source, $exit, $head);
+                if ($error !== null) {
+                    $errors[] = "Pair #$n: $error";
+                }
+            } else {
+                $entries = self::$scanDir !== null ? (self::$scanDir)($source) : @scandir($source);
+                if (!is_array($entries)) {
+                    $errors[] = "Pair #$n: the source $source does not exist or is not a directory.";
+                } elseif (array_diff($entries, ['.', '..']) === []) {
+                    $errors[] = "Pair #$n: the source $source is empty; refusing to take an empty snapshot of it.";
+                }
             }
             $sn['basis'][$i] = in_array($sub, $subs, true);
             $seed = ($pair['seed'] ?? null) === true;
@@ -2079,6 +2113,26 @@ class Runner
         Logger::event($runLog, $jobId, 'Snapshot root checked: previous snapshot ' . ($prev !== '' ? $prev : 'none')
             . ($sn['stale'] !== '' ? ", unfinished {$sn['stale']} reused as a link-dest" : '') . '.');
         return '';
+    }
+
+    private static function snapshotRemoteSourceError(string $source, int $exit, string $head): ?string
+    {
+        if ($exit !== 0) {
+            return "could not list the remote source $source (rsync exit $exit)."
+                . ($head !== '' ? ' ' . Util::firstLine($head) : '');
+        }
+        $directory = false;
+        foreach (explode("\n", $head) as $line) {
+            $name = self::listingName($line);
+            if ($name === '.' && $line[0] === 'd') {
+                $directory = true;
+            } elseif ($directory && $name !== '' && $name !== '.' && $name !== '..') {
+                return null;
+            }
+        }
+        return $directory
+            ? "the remote source $source is empty; refusing to take an empty snapshot of it."
+            : "could not verify that the remote source $source is a directory.";
     }
 
     /**

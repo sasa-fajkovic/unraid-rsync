@@ -103,6 +103,9 @@ final class PageHelpers
         'jobs.logTitle'       => 'Run log — %s',
         'jobs.dryRunTag'      => '(dry run)',
         'jobs.latestTag'      => '(latest)',
+        'cron.preview'        => 'Next run · %s at %s (%s)',
+        'cron.invalid'        => 'Enter a valid five-field cron expression.',
+        'cron.noRun'          => 'No matching run found for this schedule.',
         'cron.at'             => 'at %s',
         'cron.everyMinute'    => 'every minute',
         'cron.everyMinutes'   => 'every %s minutes',
@@ -368,6 +371,20 @@ final class PageHelpers
             break;
         }
         return self::t($delta > 0 ? 'rel.future' : 'rel.past', $text);
+    }
+
+    public static function scheduleFrequency(string $schedule): string
+    {
+        if (!Cron::isValidExpression($schedule)) {
+            return 'custom';
+        }
+        return match (true) {
+            preg_match('/^\d+ \* \* \* \*$/D', $schedule) === 1 => 'hourly',
+            preg_match('/^\d+ \d+ \* \* \*$/D', $schedule) === 1 => 'daily',
+            preg_match('/^\d+ \d+ \* \* [0-6]$/D', $schedule) === 1 => 'weekly',
+            preg_match('/^\d+ \d+ \d+ \* \*$/D', $schedule) === 1 => 'monthly',
+            default => 'custom',
+        };
     }
 
     /**

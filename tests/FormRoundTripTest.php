@@ -105,9 +105,10 @@ final class FormRoundTripTest extends TestCase
     {
         $src = (string) file_get_contents(__DIR__ . '/../source/pages/' . $page);
         $src = (string) preg_replace("#^\\s*require_once\\s+'/usr/local/emhttp/plugins/unraid\\.rsync/[^']+';[ \\t]*(?://[^\\n]*)?$#m", '', $src);
-        $tmp = tempnam(sys_get_temp_dir(), 'ur_rt_') . '.php';
-        file_put_contents($tmp, $src);
+        $tmp = tempnam(sys_get_temp_dir(), 'ur_rt_');
+        $this->assertIsString($tmp);
         try {
+            $this->assertSame(strlen($src), file_put_contents($tmp, $src));
             ob_start();
             include $tmp;
             $html = (string) ob_get_clean();
@@ -287,6 +288,43 @@ final class FormRoundTripTest extends TestCase
 
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
+    public function testSchedulePresetsAndManualJobsKeepTheirExactCronStrings(): void
+    {
+        $cases = [
+            ['hourly', '5 * * * *', 'Hourly at minute 5'],
+            ['daily', '05 03 * * *', 'Daily at 03:05'],
+            ['weekly', '30 23 * * 0', 'Every Sunday at 23:30'],
+            ['monthly', '0 1 31 * *', 'Monthly on day 31 at 01:00'],
+            ['custom', '*/15  3-6 * * MON-FRI', '*/15  3-6 * * MON-FRI'],
+            ['manual', '*/15 3-6 * * MON-FRI', 'Manual only'],
+            ['manual', '', 'Manual only'],
+        ];
+        $jobs = [];
+        foreach ($cases as $i => [$mode, $schedule]) {
+            $jobs[] = [
+                'id' => 'j-schedule-' . $i, 'name' => 'Job ' . $i, 'schedule' => $schedule, 'manualOnly' => $mode === 'manual',
+            ] + $this->localJob();
+        }
+        $this->seedJobs($jobs);
+        $before = Config::load()['jobs'];
+        $doc = $this->render('jobs.php');
+        $post = $this->submit($doc, 'ur-jobs-form');
+        foreach ($cases as $i => [$mode, $schedule, $label]) {
+            $card = $this->card($doc, $i);
+            $this->assertSame($mode, $card->querySelector('.ur-frequency option[selected]')?->getAttribute('value'));
+            $this->assertStringEndsWith($label, (string) $card->querySelector('.ur-job-sub')?->textContent);
+            $this->assertSame($mode === 'custom', $card->querySelector('.ur-cron-input')?->hasAttribute('required'));
+            $this->assertSame($mode !== 'monthly', $card->querySelector('.ur-short-month')?->hasAttribute('hidden'));
+            $this->assertSame($schedule, $post['jobs'][$i]['schedule']);
+            $this->assertSame($mode === 'manual' ? '1' : '0', $post['jobs'][$i]['manualOnly']);
+        }
+        [$body, $code] = $this->save('ur_action_save_config', $post);
+        $this->assertSame(200, $code, (string) json_encode($body));
+        $this->assertSame($before, Config::load()['jobs']);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testMirrorJobsReSaveByteIdentical(): void
     {
         $this->seedJobs([$this->mirrorJob(), $this->localJob()]);
@@ -297,6 +335,32 @@ final class FormRoundTripTest extends TestCase
         $this->assertSame(['enabled' => '0'], $post['jobs'][0]['snapshot']);
         $this->assertSame(['local', 'remote'], array_keys($post['jobs'][0]['pairs'][0]));
 
+        [$body, $code] = $this->save('ur_action_save_config', $post);
+        $this->assertSame(200, $code, (string) json_encode($body));
+        $this->assertSame($before, file_get_contents(Config::path()));
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testPullSnapshotResavesWithRemoteSourceAndLocalRoot(): void
+    {
+        $job = $this->snapshotJob();
+        $job['direction'] = 'PULL';
+        $job['pairs'] = [['local' => '', 'remote' => '/srv/source/', 'sub' => 'docs', 'seed' => true]];
+        $this->seedJobs([$job, $this->localJob()]);
+        $before = file_get_contents(Config::path());
+        $doc = $this->render('jobs.php');
+        $card = $this->card($doc, 0);
+        $this->assertSame('←', $card->querySelector('.ur-pair-arrow')->textContent);
+        $this->assertSame('Source (remote host)', $card->querySelector('.ur-pair-remote-label')->textContent);
+        $this->assertNotNull($card->querySelector('.ur-pair-local[disabled]'));
+        $this->assertNotNull($card->querySelector('.ur-pair-path.ur-snap-only + .ur-pair-arrow + .ur-pair-remote-wrap input[required]'));
+        $this->assertSame('display:none', $card->querySelector('.ur-snap-push')->getAttribute('style'));
+        $this->assertNull($card->querySelector('.ur-snap-pull')->getAttribute('style'));
+        $this->assertSame('j-appdata', $card->querySelector('.ur-snapshot-id code')->textContent);
+        $post = $this->submit($doc, 'ur-jobs-form');
+        $this->assertArrayNotHasKey('local', $post['jobs'][0]['pairs'][0]);
+        $this->assertSame('/srv/source/', $post['jobs'][0]['pairs'][0]['remote']);
         [$body, $code] = $this->save('ur_action_save_config', $post);
         $this->assertSame(200, $code, (string) json_encode($body));
         $this->assertSame($before, file_get_contents(Config::path()));
@@ -436,15 +500,15 @@ final class FormRoundTripTest extends TestCase
     public function testTheJsSnapshotSwitchDoesWhatTheseTestsSimulate(): void
     {
         $js = (string) file_get_contents(__DIR__ . '/../source/pages/jobs.php');
-        $fn = substr($js, (int) strpos($js, 'function syncSnapshot(card)'), 1200);
+        $fn = substr($js, (int) strpos($js, 'function syncSnapshot(card)'), 2000);
         foreach ([
             "card.querySelector('.ur-snap-toggle')",
-            "card.querySelectorAll('.ur-snap-only'), function (el) { el.style.display = on ? '' : 'none'; }",
-            "card.querySelectorAll('.ur-snap-field'), function (el) { el.disabled = !on; }",
-            "card.querySelectorAll('.ur-pair-sub'), function (el) { el.required = on; }",
-            "el.style.display = on ? 'none' : '';",
-            'el.disabled = on;',
-            'el.required = !on;',
+            "card.querySelectorAll('.ur-snap-only').forEach(function (el) { el.style.display = on ? '' : 'none'; }",
+            "card.querySelectorAll('.ur-snap-field').forEach(function (el) { el.disabled = !on; }",
+            'sub.required = on;',
+            "var hidden = on && side === (pull ? 'local' : 'remote');",
+            'input.disabled = hidden;',
+            'input.required = !hidden;',
         ] as $needle) {
             $this->assertStringContainsString($needle, $fn);
         }
