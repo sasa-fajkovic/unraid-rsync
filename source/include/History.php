@@ -84,6 +84,9 @@ class History
                 $out['growthKB'] = (int) $r['growthKB'];
             }
         }
+        if ((int) ($r['skipped'] ?? 0) > 0) {
+            $out['skipped'] = (int) $r['skipped'];
+        }
         if ((string) ($r['lastError'] ?? '') !== '') {
             $out['lastError'] = (string) $r['lastError'];
         }

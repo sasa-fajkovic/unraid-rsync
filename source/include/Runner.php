@@ -342,6 +342,7 @@ class Runner
         $exitCode = 0;
         $reason   = '';
         $exitCodes = [];
+        $skipped = 0;
         $token    = '';
         // Declared out here so the finally can harvest this run's host key
         // before cleanup; only ever set on the SSH arm.
@@ -467,14 +468,14 @@ class Runner
             }
 
             // 6. Pairs: check abort, build argv, run rsync.
-            self::runPairs($launch, $transport, $opts, $sshPieces, $userHost, $sn, $exitCodes, $state, $exitCode, $reason);
+            self::runPairs($launch, $transport, $opts, $sshPieces, $userHost, $sn, $exitCodes, $skipped, $state, $exitCode, $reason);
         } catch (Throwable $e) {
             $state    = Rsync::STATE_FAILED;
             $exitCode = 1;
             $reason   = 'exception';
             Logger::event($runLog, $jobId, 'Run failed with an internal error: ' . $e->getMessage());
         } finally {
-            self::finishRun($launch, $sn, $token, $sshMat, $exitCodes, $lock, $signalsInstalled, $prevAsyncSignals, $state, $exitCode, $reason);
+            self::finishRun($launch, $sn, $token, $sshMat, $exitCodes, $skipped, $lock, $signalsInstalled, $prevAsyncSignals, $state, $exitCode, $reason);
         }
 
         $result = ['state' => $state, 'exitCode' => $exitCode, 'runLog' => $runLog];
@@ -639,7 +640,7 @@ class Runner
      * @param array<string,mixed>|null $sn        snapshot context (null = mirror)
      * @param array<int,int>           $exitCodes each pair's rsync exit, in order
      */
-    private static function runPairs(array $launch, string $transport, array $opts, ?array $sshPieces, string $userHost, ?array &$sn, array &$exitCodes, string &$state, int &$exitCode, string &$reason): void
+    private static function runPairs(array $launch, string $transport, array $opts, ?array $sshPieces, string $userHost, ?array &$sn, array &$exitCodes, int &$skipped, string &$state, int &$exitCode, string &$reason): void
     {
         ['jobId' => $jobId, 'job' => $job, 'dryRun' => $dryRun, 'runLog' => $runLog, 'stamp' => $stamp] = $launch;
         $pairs = (isset($job['pairs']) && is_array($job['pairs'])) ? $job['pairs'] : [];
@@ -715,8 +716,14 @@ class Runner
                 $captured = '';
                 $partial  = '';
                 $missing  = [];
-                $onOutput = $sn === null ? $sink : static function (string $chunk) use ($sink, &$captured, &$partial, &$missing): void {
+                $pairSkipped = 0;
+                $skipPartial = '';
+                $counted     = static function (string $chunk) use ($sink, &$pairSkipped, &$skipPartial): void {
                     $sink($chunk);
+                    $pairSkipped += Rsync::countSkipped($chunk, $skipPartial);
+                };
+                $onOutput = $sn === null ? $counted : static function (string $chunk) use ($counted, &$captured, &$partial, &$missing): void {
+                    $counted($chunk);
                     $captured = substr($captured . $chunk, -self::SNAPSHOT_CAPTURE_BYTES);
                     // rsync names a missing --link-dest once, early; it must
                     // not scroll out of the tail kept for the statistics.
@@ -776,6 +783,11 @@ class Runner
                     ));
                 }
                 Logger::event($runLog, $jobId, "Pair #$n rsync exited with code $pairExit (" . Rsync::exitToState($pairExit) . ').');
+                if ($pairSkipped > 0) {
+                    $skipped += $pairSkipped;
+                    Logger::event($runLog, $jobId, "Pair #$n: " . self::skippedText($pairSkipped)
+                        . (empty($opts['symlinks']) ? ' To copy symlinks, tick "Copy symlinks as symlinks".' : ''));
+                }
                 if ($sn !== null) {
                     $missing       = array_merge($missing, Snapshot::linkDestMissing($partial));
                     $pairResults[] = self::snapshotPairResult($sn, $i, $sub, $pairExit, $captured, $missing, $runLog, $jobId);
@@ -846,7 +858,7 @@ class Runner
      * @param array<int,int>           $exitCodes each pair's rsync exit, in order
      * @param resource                 $lock      the per-job run lock
      */
-    private static function finishRun(array $launch, ?array &$sn, string $token, ?array $sshMat, array $exitCodes, $lock, bool $signalsInstalled, ?bool $prevAsyncSignals, string &$state, int &$exitCode, string &$reason): void
+    private static function finishRun(array $launch, ?array &$sn, string $token, ?array $sshMat, array $exitCodes, int $skipped, $lock, bool $signalsInstalled, ?bool $prevAsyncSignals, string &$state, int &$exitCode, string &$reason): void
     {
         ['jobId' => $jobId, 'job' => $job, 'config' => $config, 'dryRun' => $dryRun, 'trigger' => $trigger, 'gen' => $gen, 'runLog' => $runLog, 'startedAt' => $startedAt, 'startedAtTs' => $startedAtTs, 'snap' => $snap, 'stamp' => $stamp, 'retention' => $retention] = $launch;
         // Every teardown step runs on its own: a step that throws is logged
@@ -1023,7 +1035,7 @@ class Runner
         // logRef is the run-log BASENAME only (resolves via getJobLog?run=).
         $historyOk   = null;
         $historySaid = [$state, $reason];
-        $step('history', static function () use ($jobId, $job, $startedAt, $finishedAt, $dryRun, $trigger, $state, $exitCode, $durationSec, $runLog, $reason, $snapFields, &$historyOk): void {
+        $step('history', static function () use ($jobId, $job, $startedAt, $finishedAt, $dryRun, $trigger, $state, $exitCode, $durationSec, $runLog, $reason, $skipped, $snapFields, &$historyOk): void {
             $historyOk = History::append($jobId, [
                 'startedAt'   => $startedAt,
                 'finishedAt'  => $finishedAt,
@@ -1035,6 +1047,7 @@ class Runner
                 'durationSec' => $durationSec,
                 'logRef'      => Logger::runIdFromPath($runLog),
                 'reason'      => $reason,
+                'skipped'     => $skipped,
                 'lastError'   => $exitCode !== 0 ? Logger::lastRsyncError($runLog) : '',
             ] + $snapFields);
         });
@@ -1084,6 +1097,7 @@ class Runner
             'trigger'     => $trigger,
             'dryRun'      => $dryRun,
             'durationSec' => $durationSec,
+            'skipped'     => $skipped,
         ];
         if ($snap !== null && !$dryRun && $state !== Rsync::STATE_ABORTED && empty($sn['committed'])) {
             $step('snapshot history', static function () use ($jobId, $job, &$notify): void {
@@ -1130,8 +1144,9 @@ class Runner
      * $run carries the CAUSE, not just the state, because importance is chosen
      * by cause (see notifyImportance): state, exitCode, and optionally exitCodes
      * (one per pair that ran), reason, trigger, dryRun, durationSec (null =
-     * unknown), and subject/message to replace the default "<job> <STATE>"
-     * subject and "finished." lead (hard failures, crashed runs).
+     * unknown), skipped (entries rsync did not copy), and subject/message to
+     * replace the default "<job> <STATE>" subject and "finished." lead (hard
+     * failures, crashed runs).
      *
      * notifyMode: off = never; always = every outcome; failure-only = every
      * non-normal importance; success-only = normal importance except ABORTED and SKIPPED.
@@ -1252,7 +1267,8 @@ class Runner
 
     /**
      * The notification body: the lead sentence, then state, reason, exit code
-     * with its meaning, duration, trigger and the dry-run flag. One line.
+     * with its meaning, skipped entries, duration, trigger and the dry-run
+     * flag. One line.
      *
      * @param array<string,mixed> $job
      * @param array<string,mixed> $run
@@ -1274,11 +1290,19 @@ class Runner
         if (($run['state'] ?? '') !== Rsync::STATE_SKIPPED) {
             $parts[] = 'Exit code: ' . self::exitCodeText($run) . '.';
         }
+        if (($run['skipped'] ?? 0) > 0) {
+            $parts[] = self::skippedText((int) $run['skipped']);
+        }
         $parts[] = 'Duration: ' . ($duration === null ? 'unknown' : self::formatDuration((int) $duration)) . '.';
         $parts[] = 'Trigger: ' . ((($run['trigger'] ?? '') === 'schedule') ? 'schedule' : 'manual') . '.';
         $parts[] = 'Dry-run: ' . ($dryRun ? 'yes' : 'no') . '.';
 
         return implode(' ', $parts);
+    }
+
+    private static function skippedText(int $count): string
+    {
+        return 'Skipped by rsync, not in the backup: ' . $count . ' (' . Rsync::SKIPPED_KINDS . ').';
     }
 
     /**

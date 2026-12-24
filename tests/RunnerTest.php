@@ -3248,8 +3248,70 @@ final class RunnerTest extends TestCase
         }
 
         $log = (string) file_get_contents($res['runLog']);
-        $this->assertLessThanOrEqual($cap + 40, strlen($log), 'pairs 2 and 3 must not grow the log past the cap');
+        $this->assertLessThanOrEqual($cap + 160, strlen($log), 'pairs 2 and 3 must not grow the log past the cap');
         $this->assertSame(1, substr_count($log, Logger::TRUNCATE_MARKER_PREFIX));
+        $plugin = (string) file_get_contents(Logger::pluginLogPath());
+        $this->assertStringContainsString('[j-cap] Pair #3 rsync exited with code 0 (SUCCESS).', $plugin, 'the marker points here');
+    }
+
+    public function testSkippedEntriesAreCountedPastTheLogCapAndTheRunStaysSuccess(): void
+    {
+        Logger::$maxRunLogBytesOverride = 1000;
+        $origPath = Notify::$notifyPath;
+        Notify::$notifyPath = '/bin/sh';
+        $notified = [];
+        Notify::$runner = static function (string $cmd) use (&$notified): int {
+            $notified[] = $cmd;
+            return 0;
+        };
+        $perPair = [300, 0, 2];
+        Rsync::$runner = static function (array $argv, callable $onOutput) use (&$perPair): int {
+            $out = str_repeat("\r  0%\nskipping non-regular file \"bin/sh\"\n", array_shift($perPair)) . "sent 1 bytes\n";
+            foreach (str_split($out, 7) as $chunk) {
+                $onOutput($chunk);
+            }
+            return 0;
+        };
+        try {
+            $id  = $this->saveLocalJob('j-skips', ['notifyMode' => 'always', 'pairs' => [
+                ['local' => '/mnt/user/a/', 'remote' => '/mnt/disk1/backup/a/'],
+                ['local' => '/mnt/user/b/', 'remote' => '/mnt/disk1/backup/b/'],
+                ['local' => '/mnt/user/c/', 'remote' => '/mnt/disk1/backup/c/'],
+            ]]);
+            $res = Runner::run($id, false);
+        } finally {
+            Logger::$maxRunLogBytesOverride = null;
+            Notify::$notifyPath = $origPath;
+            Notify::$runner = null;
+        }
+
+        $this->assertSame(Rsync::STATE_SUCCESS, $res['state']);
+        $this->assertSame(302, History::records($id)[0]['skipped']);
+        $plugin = (string) file_get_contents(Logger::pluginLogPath());
+        $text   = ' (symlinks, device or special files). To copy symlinks, tick "Copy symlinks as symlinks".';
+        $this->assertStringContainsString('[j-skips] Pair #1: Skipped by rsync, not in the backup: 300' . $text, $plugin);
+        $this->assertStringNotContainsString('[j-skips] Pair #2: Skipped', $plugin);
+        $this->assertStringContainsString('[j-skips] Pair #3: Skipped by rsync, not in the backup: 2' . $text, $plugin);
+        $this->assertCount(1, $notified);
+        $this->assertStringContainsString('Skipped by rsync, not in the backup: 302 (symlinks, device or special files).', $notified[0]);
+    }
+
+    public function testTheSymlinkHintIsLeftOutWhenSymlinksAreOnAndACleanRunSaysNothing(): void
+    {
+        $out = "skipping non-regular file \"dev/null\"\n";
+        Rsync::$runner = static function (array $argv, callable $onOutput) use (&$out): int {
+            $onOutput($out);
+            return 0;
+        };
+        $id  = $this->saveLocalJob('j-links', ['useGlobalDefaults' => false, 'rsyncOptions' => ['symlinks' => true] + Config::defaultRsyncOptions()]);
+        $log = (string) file_get_contents(Runner::run($id, false)['runLog']);
+        $this->assertStringContainsString('Pair #1: Skipped by rsync, not in the backup: 1 (symlinks, device or special files).', $log);
+        $this->assertStringNotContainsString('To copy symlinks', $log);
+
+        $out = "sent 1 bytes\n";
+        $log = (string) file_get_contents(Runner::run($id, false)['runLog']);
+        $this->assertStringNotContainsString('Skipped by rsync', $log);
+        $this->assertArrayNotHasKey('skipped', History::records($id)[0]);
     }
 
     /** The --log-file path a stub rsync was handed. */
@@ -3296,7 +3358,7 @@ final class RunnerTest extends TestCase
         $this->assertSame(Rsync::STATE_SUCCESS, $res['state'], 'a healthy pair is never stopped');
         $this->assertArrayNotHasKey('reason', $res);
         // 200 KiB written; the file never held more than the cap, the marker and one 1 KiB write.
-        $this->assertLessThanOrEqual($cap + 1024 + 64, $maxSeen);
+        $this->assertLessThanOrEqual($cap + 1024 + 160, $maxSeen);
         $this->assertSame(1, substr_count((string) file_get_contents($res['runLog']), Logger::TRUNCATE_MARKER_PREFIX));
     }
 

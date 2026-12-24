@@ -1598,6 +1598,7 @@ final class OptionsFormHelpTest extends TestCase
         }
         $hist = (string) file_get_contents($base . 'pages/history.php');
         $this->assertStringContainsString("if ('snapshot' in r) { stTd.appendChild(snapLine(r)); }", $hist);
+        $this->assertStringContainsString("sk.textContent = urI18n('hist.skipped', '%s skipped', r.skipped);", $hist);
         $this->assertStringContainsString("urI18n('hist.committed', 'committed: %s', r.committed ? urI18n('hist.yes', 'yes') : urI18n('hist.no', 'no'))", $hist);
         $this->assertStringContainsString("urI18n('hist.pruned', 'pruned: %s', parseInt(r.pruned, 10) || 0)", $hist);
         $this->assertStringContainsString("if (r.suspect) { bits.push(urI18n('hist.suspect', 'SUSPECT')); }", $hist);

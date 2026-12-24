@@ -334,6 +334,13 @@ on, forked from, or derived from any other plugin.
   (no O_CREAT on an existing name); the lock's mode is never checked, or one
   umask-0 writer would switch plugin.log off. `Config::sanitizeLogDir` stays
   canonical: exclusive shares make `/mnt/user/<share>` a symlink.
+- **Skipped entries are counted, never judged.** rsync exits 0 after
+  `skipping non-regular file "…"` (symlinks, devices, specials the options leave
+  out), so `Rsync::countSkipped` counts those lines in the CAPTURED output, not
+  in the capped run log. Per pair one event line, in the History record an
+  optional `skipped` (only when > 0), and one sentence in the notification; the
+  state and the notification importance do not change. At `quiet` rsync's `-q`
+  prints none of them, so there is no count.
 - **Log bounds (all RAM by default).** One run log: `UR_MAX_RUN_LOG_BYTES`
   (16 MiB). The sink stops appending once the file is over it (one marker), and
   because rsync's `--log-file` bypasses the sink, the Runner also calls

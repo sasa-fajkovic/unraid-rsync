@@ -326,7 +326,7 @@ function ur_render_job_card($job, $index): void
         . '</p><p class="ur-for-transport" data-transport="SSH"' . ur_transport_style($transport, 'SSH') . '>'
         . ur_h(ur_t_text('For SSH, use an absolute path on the remote host instead of an rsync daemon module name. If your NAS "Rsync Server" page shows only a module such as "backup", use the folder that module points at (for example /volume1/Backup/data).'))
         . '</p><p class="ur-for-transport" data-transport="DAEMON"' . ur_transport_style($transport, 'DAEMON') . '>'
-        . ur_h(ur_t_text('For an rsync daemon job the right box is a MODULE reference on the daemon - just "rsync_bkp", or "rsync_bkp/photos" for a folder inside it. No host and no leading slash: the host, port, username and module secret all come from the Connection.'))
+        . ur_h(ur_t_text('For an rsync daemon job the right box is a MODULE reference on the daemon - just "rsync_bkp", or "rsync_bkp/photos" for a folder inside it. No host and no leading slash: the host, port, username and module secret all come from the Connection. To find the module names, use Test connection on the Connections tab: it lists the ones the daemon announces. On a Synology the module is normally the name of the shared folder.'))
         . '</p></details>';
     echo '<div class="ur-snap-only"' . ur_snap_style($snapOn) . '><blockquote class="inline_help" style="display:block;margin:6px 0 0"><p>'
         . ur_h(ur_t_text('In snapshot mode enter a sub-directory name for the destination. Each snapshot holds this pair under <root>/<stamp>/<name>/. Use 1 to 64 letters, digits, "_" or "-", starting with a letter or digit; "latest" is reserved, and each pair of the job needs its own name (compared ignoring case).'))
@@ -367,7 +367,7 @@ function ur_render_job_card($job, $index): void
     echo '</select>';
     echo '<div class="ur-hint">' . ur_h(ur_t_text('Quiet and Summary keep the log small; Normal logs every transferred file; Verbose and Debug are for troubleshooting.')) . '</div>';
     echo '<blockquote class="inline_help"><p>'
-        . ur_h(ur_t_text('Quiet: errors, every deletion, and the end-of-run summary. Summary: adds one overall progress line every 5% or 30 seconds - no per-file lines, so a big backup stays readable. Normal: a line per transferred file. Verbose/Debug: add itemised changes and rsync protocol debugging - for troubleshooting, and they can make the log very large. Errors and deletions are logged at every level, and a Dry-run is never quieter than Normal so the preview always names what it would change.'))
+        . ur_h(ur_t_text('Quiet: errors, every deletion, and the end-of-run summary; files rsync skips, such as symlinks, are neither shown nor counted. Summary: adds one overall progress line every 5% or 30 seconds - no per-file lines, so a big backup stays readable. Normal: a line per transferred file. Verbose/Debug: add itemised changes and rsync protocol debugging - for troubleshooting, and they can make the log very large. Errors and deletions are logged at every level, and a Dry-run is never quieter than Normal so the preview always names what it would change.'))
         . '</p></blockquote>';
     echo '</dd>';
 
@@ -534,7 +534,7 @@ function ur_render_pair_row(string $prefix, $k, array $pair, bool $snapOn, array
     echo ($hideLocal ? $subField : '') . '<span class="ur-pair-arrow" aria-hidden="true">' . $presentation['arrow'] . '</span>';
     echo '<label class="ur-pair-path ur-pair-remote-wrap"' . ur_snap_style(!$hideRemote) . '><span class="ur-pair-remote-label">' . ur_h(PageHelpers::t($presentation['remote'])) . '</span>';
     echo '<input type="text" class="ur-pair-remote" name="' . ur_h($base . '[remote]') . '" value="' . ur_h((string) ($pair['remote'] ?? ''))
-        . '" placeholder="/mnt/disk/backup/ or /remote/path/on/host/"' . ($hideRemote ? ' disabled style="display:none"' : ' required') . '></label>';
+        . '" placeholder="' . ur_h(PageHelpers::t(strtoupper((string) ($job['transport'] ?? 'SSH')) === 'DAEMON' ? 'pairs.modulePlaceholder' : 'pairs.pathPlaceholder')) . '"' . ($hideRemote ? ' disabled style="display:none"' : ' required') . '></label>';
     echo $hideLocal ? '' : $subField;
     echo '<label class="ur-snap-only"' . ur_snap_style($snapOn) . '> <input type="checkbox" class="ur-snap-field" name="' . ur_h($base . '[seed]') . '" value="1"'
         . (!empty($pair['seed']) ? ' checked' : '') . ur_snap_disabled($snapOn) . '> ' . ur_h(ur_t_text('seed')) . '</label>';
@@ -1296,6 +1296,8 @@ ur_emit_status_poller();
       : (pull ? urI18n('pairs.remoteSource', 'Source (remote host)') : urI18n('pairs.remoteDest', 'Destination (remote host)'));
     card.querySelectorAll('.ur-pair-local-label').forEach(function (el) { el.textContent = left; });
     card.querySelectorAll('.ur-pair-remote-label').forEach(function (el) { el.textContent = right; });
+    var hint = tr === 'DAEMON' ? urI18n('pairs.modulePlaceholder', 'module/folder/') : urI18n('pairs.pathPlaceholder', '/mnt/disk/backup/ or /remote/path/on/host/');
+    card.querySelectorAll('.ur-pair-remote').forEach(function (el) { el.placeholder = hint; });
     card.querySelectorAll('.ur-pair-arrow').forEach(function (el) { el.textContent = pull ? '←' : '→'; });
   }
 

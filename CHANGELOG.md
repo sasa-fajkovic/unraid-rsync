@@ -12,6 +12,15 @@ user-facing highlights.
 ## [Unreleased]
 
 ### Added
+- **Skipped files are now visible.** With the default options rsync skips
+  symlinks, device and special files and still reports success. The number is
+  now in the run log, in History and in the notification. The run's status does
+  not change.
+- **Help for SMB shares, Docker and Synology.** The option help and the
+  [README](README.md#what-a-backup-leaves-out) explain what a backup leaves out,
+  what an SMB mount cannot store, why not to back up Docker's own folder, and
+  how to push to a Synology NAS. A log that reaches 16 MiB now says that only
+  the log stopped, not the run.
 - **SSH Pull snapshots.** Run the job on the backup server with read-only
   access to the source. It creates hard-linked snapshots and manages retention
   locally. See [Switching from Push to Pull](docs/snapshot-mode.md#switching-from-push-to-pull).

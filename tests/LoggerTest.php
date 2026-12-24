@@ -13,6 +13,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
  */
 final class LoggerTest extends TestCase
 {
+    private const MARKER_0_MIB = Logger::TRUNCATE_MARKER_PREFIX . ' - exceeded 0 MiB. '
+        . "Only this log stops here, not the run: each pair's result is in the plugin log on the Status tab.]\n";
+
+    private const MARKER_MAX_BYTES = 160;
+
     private string $rtBase;
     private ?string $extBase = null;
 
@@ -343,7 +348,7 @@ final class LoggerTest extends TestCase
         $marker = Logger::TRUNCATE_MARKER_PREFIX;
 
         // File stays at or below the cap plus the single marker line.
-        $this->assertLessThanOrEqual($cap + 64, $size, 'run log must stay bounded by the cap (+ marker)');
+        $this->assertLessThanOrEqual($cap + self::MARKER_MAX_BYTES, $size, 'run log must stay bounded by the cap (+ marker)');
 
         $contents = file_get_contents($path);
         $this->assertStringContainsString($marker, $contents, 'truncation marker present');
@@ -372,7 +377,7 @@ final class LoggerTest extends TestCase
         $this->assertTrue($trimmed);
 
         $size = filesize($path);
-        $this->assertLessThanOrEqual($cap + 64, $size, 'direct-write log must be trimmed to the cap (+ marker)');
+        $this->assertLessThanOrEqual($cap + self::MARKER_MAX_BYTES, $size, 'direct-write log must be trimmed to the cap (+ marker)');
         $contents = file_get_contents($path);
         $this->assertStringContainsString(Logger::TRUNCATE_MARKER_PREFIX, $contents);
         $this->assertSame(1, substr_count($contents, Logger::TRUNCATE_MARKER_PREFIX), 'marker written only once');
@@ -403,8 +408,8 @@ final class LoggerTest extends TestCase
 
             $contents = (string) file_get_contents($path);
             $this->assertSame(1, substr_count($contents, Logger::TRUNCATE_MARKER_PREFIX), "pair $pair");
-            $this->assertStringEndsWith(Logger::TRUNCATE_MARKER_PREFIX . " - exceeded 0 MiB]\n", $contents, "pair $pair");
-            $this->assertLessThanOrEqual($cap + 40, strlen($contents), "pair $pair");
+            $this->assertStringEndsWith(self::MARKER_0_MIB, $contents, "pair $pair");
+            $this->assertLessThanOrEqual($cap + self::MARKER_MAX_BYTES, strlen($contents), "pair $pair");
         }
         // Nothing past the cap: an enforcement with nothing new is a no-op.
         $this->assertFalse(Logger::enforceRunLogCap($path));
@@ -434,7 +439,7 @@ final class LoggerTest extends TestCase
 
         $contents = (string) file_get_contents($path);
         $this->assertSame(1, substr_count($contents, Logger::TRUNCATE_MARKER_PREFIX));
-        $this->assertStringEndsWith(Logger::TRUNCATE_MARKER_PREFIX . " - exceeded 0 MiB]\n", $contents);
+        $this->assertStringEndsWith(self::MARKER_0_MIB, $contents);
         $this->assertStringNotContainsString('pair 2 line', $contents);
         $this->assertStringNotContainsString($secret, $contents);
     }
@@ -1133,7 +1138,7 @@ final class LoggerTest extends TestCase
         $this->assertTrue(Logger::enforceRunLogCap($path));
         clearstatcache(true, $path);
         $trimmed = filesize($path);
-        $this->assertLessThanOrEqual(1024 + 64, $trimmed);
+        $this->assertLessThanOrEqual(1024 + self::MARKER_MAX_BYTES, $trimmed);
 
         fwrite($rsync, "after the trim\n");
         fflush($rsync);

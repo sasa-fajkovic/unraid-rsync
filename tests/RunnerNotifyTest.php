@@ -230,6 +230,19 @@ final class RunnerNotifyTest extends TestCase
         );
     }
 
+    public function testSkippedEntriesAreNamedAndDoNotRaiseTheImportance(): void
+    {
+        $run = ['state' => Rsync::STATE_SUCCESS, 'exitCode' => 0, 'exitCodes' => [0], 'durationSec' => 3, 'skipped' => 9];
+        $this->assertSame(
+            'Job "photos" finished. State: SUCCESS. Exit code: 0 = success. '
+            . 'Skipped by rsync, not in the backup: 9 (symlinks, device or special files). '
+            . 'Duration: 3s. Trigger: manual. Dry-run: no.',
+            Runner::notifyDescription($this->job('always', 'photos'), $run)
+        );
+        $this->assertSame(Notify::IMPORTANCE_NORMAL, Runner::notifyImportance($run));
+        $this->assertStringNotContainsString('Skipped', Runner::notifyDescription($this->job('always'), ['skipped' => 0] + $run));
+    }
+
     public function testDescriptionCarriesReasonAndDryRun(): void
     {
         $desc = Runner::notifyDescription($this->job('always', 'photos'), [
