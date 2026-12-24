@@ -727,6 +727,17 @@ class Rsync
         return ['state' => $worstState, 'exitCode' => $worstCode];
     }
 
+    const SKIPPED_LINE_PREFIX = 'skipping non-regular file "';
+
+    const SKIPPED_KINDS = 'symlinks, device or special files';
+
+    public static function countSkipped(string $chunk, string &$partial): int
+    {
+        $lines   = explode("\n", $partial . strtr($chunk, "\r", "\n"));
+        $partial = substr((string) array_pop($lines), 0, strlen(self::SKIPPED_LINE_PREFIX));
+        return count(array_filter($lines, static fn(string $l): bool => str_starts_with($l, self::SKIPPED_LINE_PREFIX)));
+    }
+
     /**
      * Run an rsync argv array to completion, streaming combined stdout+stderr
      * to a callback line-buffer, and return the exit code. proc_open is fed the

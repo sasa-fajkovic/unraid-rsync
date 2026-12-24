@@ -97,6 +97,57 @@ not send it there and warns when one is set.
 
 Managed keys live in their own **Credentials** keychain tab.
 
+## What a backup leaves out
+
+### Symlinks and special files
+
+With the default options rsync copies regular files and directories. It skips
+symlinks, device files and other special files, and the run still ends as
+SUCCESS. The run log names each skipped file. The number appears in the run log,
+under the status in **History** and in the notification. The *Quiet* log level
+hides skipped files, so nothing is counted there.
+
+Tick **Copy symlinks as symlinks** in the job's options to include symlinks, or
+**Archive** to include symlinks, device files, owners and permissions.
+
+### Backing up to an SMB share
+
+A **Local** job can write to an SMB share mounted on Unraid, for example with
+Unassigned Devices. File contents copy fine, but such a mount does not keep
+everything:
+
+| | On an SMB mount |
+|---|---|
+| File contents and names | kept |
+| Symlinks | not stored: `Operation not supported (95)`, or skipped when the option is off |
+| Device files, sockets, FIFOs | not stored, same as symlinks |
+| Owners and permissions | lost **without an error**, even with Archive on |
+| Hard links | become separate files |
+
+If you need any of these, use **SSH** or an **rsync daemon** instead of a mount
+(see [Pushing to a Synology NAS](#pushing-to-a-synology-nas)), or back up a tar
+archive, which keeps them inside one file.
+
+### Docker
+
+Do not back up Docker's own folder (`system/docker`). It holds downloaded images
+and containers, which Unraid can recreate. It is also full of symlinks and
+special files, so a copy without them is not usable. To rebuild your containers
+you need:
+
+- **appdata**, best saved as tar archives by the
+  [Appdata Backup](https://github.com/Commifreak/unraid-appdata.backup) plugin.
+  Use this plugin to copy those archives to another machine;
+- the **container templates** on the USB flash, which Appdata Backup also saves.
+  Unraid reinstalls from them with **Apps > Previous Apps**.
+
+Data in Docker **named volumes** lives inside `system/docker`, and neither
+covers it. Map such data to appdata or a share. Custom Docker networks must be
+created again by hand.
+
+To back up the rest of the `system` share, use `/mnt/user/system/libvirt/` as
+the pair's source. Exclude filters apply to **every** pair of a job.
+
 ## Snapshot mode
 
 > **Full guide: [docs/snapshot-mode.md](docs/snapshot-mode.md)** — setup, how a
@@ -339,7 +390,7 @@ wrong path on either side can wipe a backup. The plugin refuses those runs:
   permissions. A folder other users can write still works, but they could
   delete or rename the logs in it, so the settings page recommends one only
   root can write (`chmod 700`). An invalid change keeps the previous setting.
-  One run log is capped at 16 MiB, a job's logs at 256 MiB, and `plugin.log`
+  One run log is capped at 16 MiB (the run goes on, only its log stops), a job's logs at 256 MiB, and `plugin.log`
   rotates past 1 MiB.
 - **Credentials** can move off the flash with **Secrets directory** (see
   [below](#storing-credentials-on-the-array-instead-of-the-flash)).
@@ -570,6 +621,21 @@ See [RELEASING.md](RELEASING.md) for the full pipeline. In short:
 ## License
 
 See [LICENSE](LICENSE).
+
+### Pushing to a Synology NAS
+
+**SSH.** In DSM turn on SSH (**Control Panel > Terminal & SNMP > Terminal**) and
+the rsync service (**Control Panel > File Services > rsync**), and use an
+account in the administrators group. Enter `/volume1/<shared folder>/<folder>/` on the right.
+Symlinks are kept. File owners are not, because that account is not root.
+
+**rsync daemon.** In DSM open **Control Panel > File Services > rsync**, turn on
+the rsync service and **Enable rsync account**, and add an account. Create a
+connection with the transport *rsync daemon (rsyncd)*, port 873 and that
+account. **Test connection** lists the modules the NAS announces; a module is
+normally named after its shared folder. Enter `<shared folder>/<folder>/` on the
+right, with no leading slash, and check the login with a **Dry-run**. This
+transport is not encrypted.
 
 ### Pulling from a Synology NAS
 

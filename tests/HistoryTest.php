@@ -249,6 +249,16 @@ final class HistoryTest extends TestCase
         $this->assertStringNotContainsString('/..', History::path('..'));
     }
 
+    public function testSkippedIsKeptOnlyWhenPositive(): void
+    {
+        $id = $this->id('skipped');
+        History::append($id, $this->rec(['skipped' => 9]));
+        History::append($id, $this->rec(['skipped' => 0]));
+        [$none, $some] = History::list($id, 0, 25)['runs'];
+        $this->assertArrayNotHasKey('skipped', $none);
+        $this->assertSame(9, $some['skipped']);
+    }
+
     public function testLastErrorIsKeptOnlyWhenPresentAndAfterEverythingElse(): void
     {
         $id = $this->id('lasterr');

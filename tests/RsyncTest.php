@@ -330,6 +330,21 @@ final class RsyncTest extends TestCase
         }
     }
 
+    public function testCountSkippedDoesNotDependOnWhereTheOutputIsCut(): void
+    {
+        $stream = "sending incremental file list\n\r  0B   0%\nskipping non-regular file \"bin/sh\"\nbin/busybox\n"
+            . "skipping non-regular file \"a\\#012skipping non-regular file \"b\"\n"
+            . "docs/skipping non-regular file \"c\n\r  80B 100%\nskipping non-regular file \"dev/null\"\nsent 1 bytes\n";
+        foreach ([1, 2, 7, 26, 64, 8192] as $size) {
+            $count   = 0;
+            $partial = '';
+            foreach (str_split($stream, $size) as $chunk) {
+                $count += Rsync::countSkipped($chunk, $partial);
+            }
+            $this->assertSame(3, $count, "chunk size $size");
+        }
+    }
+
     public function testLogLevelFlags(): void
     {
         // --log-file-format= (EMPTY) is what actually silences the per-file

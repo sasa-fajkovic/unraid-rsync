@@ -308,6 +308,13 @@ ur_emit_ajax_helpers();  /* window.urAjax.show, for the inline download error */
       stTd.appendChild(b);
       /* Snapshot jobs only: their records carry `snapshot`, mirror ones do not. */
       if ('snapshot' in r) { stTd.appendChild(snapLine(r)); }
+      if (r.skipped) {
+        var sk = document.createElement('div');
+        sk.className = 'ur-hist-snap';
+        sk.textContent = urI18n('hist.skipped', '%s skipped', r.skipped);
+        sk.title = urI18n('hist.skippedTitle', 'Symlinks, device or special files that rsync did not copy. The run log names each one.');
+        stTd.appendChild(sk);
+      }
       tr.appendChild(stTd);
 
       var exitTd = td(hasExit(r) ? String(r.exitCode) : '—', 'ur-hist-exit');

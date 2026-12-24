@@ -663,7 +663,7 @@ class Logger
      * RUN_FILE_REGEX) are capped; plugin.log and the runner's own preamble go
      * uncapped (plugin.log is the rolling cross-job log, bounded on READ by
      * tail()). Once a run log reaches the cap we stop appending and write a
-     * single "[log truncated - exceeded N MiB]" marker.
+     * single truncationMarker().
      *
      * @return bool false only when a write failed; bytes dropped at the cap
      *              are the cap working, not a failure.
@@ -711,7 +711,8 @@ class Logger
 
     private static function truncationMarker(int $cap): string
     {
-        return self::TRUNCATE_MARKER_PREFIX . ' - exceeded ' . (int) round($cap / (1024 * 1024)) . " MiB]\n";
+        return self::TRUNCATE_MARKER_PREFIX . ' - exceeded ' . (int) round($cap / (1024 * 1024)) . ' MiB. '
+            . "Only this log stops here, not the run: each pair's result is in the plugin log on the Status tab.]\n";
     }
 
     /** True when $path's basename is a run log (run-<UTCts>.log), not plugin.log. */

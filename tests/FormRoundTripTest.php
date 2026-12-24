@@ -243,8 +243,12 @@ final class FormRoundTripTest extends TestCase
         $this->seedJobs($jobs);
         $before = Config::load()['jobs'];
         $doc = $this->render('jobs.php');
-        foreach ($cases as $i => [, , $left, $right, $arrow]) {
+        foreach ($cases as $i => [$transport, , $left, $right, $arrow]) {
             $row = $this->card($doc, $i)->querySelector('.ur-pair-row');
+            $this->assertSame(
+                $transport === 'DAEMON' ? 'module/folder/' : '/mnt/disk/backup/ or /remote/path/on/host/',
+                $row?->querySelector('.ur-pair-remote')?->getAttribute('placeholder')
+            );
             $this->assertSame($left, $row?->querySelector('.ur-pair-local-label')?->textContent);
             $rightLabel = $row?->querySelector($i === 5 ? 'label.ur-pair-path.ur-snap-only' : '.ur-pair-remote-wrap');
             $this->assertSame($right, $rightLabel?->querySelector('span')?->textContent);
